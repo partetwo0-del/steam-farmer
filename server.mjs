@@ -16,7 +16,24 @@ const store = new StateStore(path.join(__dirname, "data"));
 const farmer = new CloudFarmerManager(store);
 
 const app = express();
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "1mb" }));
+
+const loginAttempts = new Map();
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+
+app.use((_req, res, next) => {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    next();
+});
+
+app.get("/robots.txt", (_req, res) => {
+    res.type("text/plain").send("User-agent: *\nDisallow: /\n");
+});
 
 function parseCookies(req) {
     const header = req.headers.cookie || "";
@@ -77,24 +94,50 @@ app.get("/api/auth/status", (req, res) => {
     });
 });
 
+function safeEqualStrings(a, b) {
+    const ba = Buffer.from(String(a));
+    const bb = Buffer.from(String(b));
+    if (ba.length !== bb.length) return false;
+    return crypto.timingSafeEqual(ba, bb);
+}
+
+function isHttpsRequest(req) {
+    return req.secure || String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https";
+}
+
 app.post("/api/auth/login", (req, res) => {
     if (!PANEL_PASSWORD) {
         return res.json({ ok: true });
     }
+    const ip = req.ip || req.socket?.remoteAddress || "unknown";
+    const now = Date.now();
+    const record = loginAttempts.get(ip);
+    if (record && now - record.firstAt < LOGIN_WINDOW_MS && record.count >= MAX_LOGIN_ATTEMPTS) {
+        return res.status(429).json({ error: "Demasiados intentos fallidos. Espera unos minutos." });
+    }
+
     const candidate = String(req.body?.password || "");
-    if (candidate !== PANEL_PASSWORD) {
+    if (!safeEqualStrings(candidate, PANEL_PASSWORD)) {
+        const nextRecord = !record || now - record.firstAt >= LOGIN_WINDOW_MS
+            ? { count: 1, firstAt: now }
+            : { count: record.count + 1, firstAt: record.firstAt };
+        loginAttempts.set(ip, nextRecord);
         return res.status(401).json({ error: "Contraseña incorrecta." });
     }
+
+    loginAttempts.delete(ip);
     const token = signSessionToken();
+    const secureAttr = isHttpsRequest(req) ? "; Secure" : "";
     res.setHeader(
         "Set-Cookie",
-        `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`
+        `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secureAttr}`
     );
     return res.json({ ok: true });
 });
 
-app.post("/api/auth/logout", (_req, res) => {
-    res.setHeader("Set-Cookie", `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+app.post("/api/auth/logout", (req, res) => {
+    const secureAttr = isHttpsRequest(req) ? "; Secure" : "";
+    res.setHeader("Set-Cookie", `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`);
     res.json({ ok: true });
 });
 
