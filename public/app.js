@@ -522,10 +522,17 @@ function renderGamesList() {
   if (!acc) return;
   document.getElementById("gamesCountLbl").textContent = `${state.selectedGames.size} / 32`;
 
+  const popMap = new Map((state.popularCatalog || []).map((g) => [Number(g.appid), g.name]));
   const byId = new Map();
-  for (const g of acc.detectedGames || []) byId.set(Number(g.appid), g);
+  for (const g of acc.detectedGames || []) {
+    const aid = Number(g.appid);
+    const name = (!g.name || g.name.startsWith("Juego ")) && popMap.has(aid) ? popMap.get(aid) : g.name;
+    byId.set(aid, { ...g, appid: aid, name });
+  }
   for (const aid of state.selectedGames) {
-    if (!byId.has(aid)) byId.set(aid, { appid: aid, name: `Juego ${aid}`, playtimeMinutes: 0, source: "Manual" });
+    if (!byId.has(aid)) {
+      byId.set(aid, { appid: aid, name: popMap.get(aid) || `Juego ${aid}`, playtimeMinutes: 0, source: "Manual" });
+    }
   }
 
   const filter = document.getElementById("gamesFilter").value.trim().toLowerCase();
@@ -822,7 +829,17 @@ async function init() {
   document.getElementById("gamesFilter").addEventListener("input", renderGamesList);
   document.getElementById("btnDetectGames").addEventListener("click", async () => {
     if (!state.editingSteamId) return;
-    await api(`/api/accounts/${state.editingSteamId}/detect-games`, "POST");
+    const btn = document.getElementById("btnDetectGames");
+    btn.disabled = true;
+    btn.textContent = "⏳ Detectando...";
+    try {
+      await api(`/api/accounts/${state.editingSteamId}/detect-games`, "POST");
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🔄 Detectar biblioteca";
+    }
   });
   document.getElementById("btnTop32").addEventListener("click", () => {
     const acc = state.accounts.find((a) => a.steamid === state.editingSteamId);

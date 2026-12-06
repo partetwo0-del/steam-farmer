@@ -117,6 +117,24 @@ export class StateStore {
             const games = Array.isArray(acc.games)
                 ? [...new Set(acc.games.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 32)
                 : [];
+            const detectedGames = Array.isArray(acc.detectedGames)
+                ? acc.detectedGames.map((g) => {
+                    if (Array.isArray(g)) {
+                        return {
+                            appid: Number(g[0]),
+                            name: String(g[1] || `Juego ${g[0]}`),
+                            playtimeMinutes: Number(g[2] || 0),
+                            source: String(g[3] || "Steam"),
+                        };
+                    }
+                    return {
+                        appid: Number(g?.appid || 0),
+                        name: String(g?.name || `Juego ${g?.appid || 0}`),
+                        playtimeMinutes: Number(g?.playtimeMinutes ?? g?.playtime_minutes ?? 0),
+                        source: String(g?.source || "Steam"),
+                    };
+                }).filter((g) => g.appid > 0)
+                : [];
             normalized[steamid] = {
                 steamid,
                 accountName: String(acc.accountName || ""),
@@ -126,7 +144,7 @@ export class StateStore {
                 autoPause: acc.autoPause !== false,
                 enabled: acc.enabled !== false,
                 games,
-                detectedGames: Array.isArray(acc.detectedGames) ? acc.detectedGames : [],
+                detectedGames,
                 totalFarmedSeconds: Math.max(0, Number(acc.totalFarmedSeconds || 0)),
             };
         }
@@ -372,6 +390,12 @@ export class StateStore {
                 autoPause: acc.autoPause,
                 enabled: acc.enabled,
                 games: acc.games,
+                detectedGames: (acc.detectedGames || []).slice(0, 150).map((g) => [
+                    g.appid,
+                    g.name,
+                    g.playtimeMinutes || 0,
+                    g.source || "Steam",
+                ]),
                 totalFarmedSeconds: acc.totalFarmedSeconds,
             };
         }
