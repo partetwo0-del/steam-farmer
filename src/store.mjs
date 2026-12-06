@@ -1,11 +1,32 @@
 import fs from "node:fs";
 import path from "node:path";
 
+const DEFAULT_SETTINGS = {
+    theme: "steam_dark",
+    farmingMode: "simultaneous",
+    rotationBatchSize: 1,
+    rotationIntervalMinutes: 30,
+    globalTimerEnabled: false,
+    globalTimerMinutes: 120,
+    autoPauseOnRealGame: true,
+    autoStart: true,
+};
+
+const DEFAULT_PROFILE_GAMES = [
+    { appid: 730, name: "Counter-Strike 2", enabled: true, targetHours: 0, totalFarmedSeconds: 0 },
+    { appid: 440, name: "Team Fortress 2", enabled: true, targetHours: 0, totalFarmedSeconds: 0 },
+    { appid: 570, name: "Dota 2", enabled: true, targetHours: 0, totalFarmedSeconds: 0 },
+];
+
 export class StateStore {
     constructor(dataDir) {
         this.dataDir = dataDir;
         this.statePath = path.join(dataDir, "state.json");
         this.accounts = {};
+        this.profiles = {};
+        this.activeProfile = "Principal";
+        this.settings = { ...DEFAULT_SETTINGS };
+        this.totalSessions = 0;
         this.load();
     }
 
@@ -13,8 +34,8 @@ export class StateStore {
         if (fs.existsSync(this.statePath)) {
             try {
                 const raw = JSON.parse(fs.readFileSync(this.statePath, "utf8"));
-                if (raw && typeof raw.accounts === "object") {
-                    this.accounts = this._normalizeAccounts(raw.accounts);
+                if (raw && typeof raw === "object") {
+                    this._applyRaw(raw);
                     return;
                 }
             } catch {}
@@ -25,8 +46,8 @@ export class StateStore {
             try {
                 const decoded = Buffer.from(envB64, "base64").toString("utf8");
                 const raw = JSON.parse(decoded);
-                if (raw && typeof raw.accounts === "object") {
-                    this.accounts = this._normalizeAccounts(raw.accounts);
+                if (raw && typeof raw === "object") {
+                    this._applyRaw(raw);
                     this.save();
                     return;
                 }
@@ -40,23 +61,49 @@ export class StateStore {
                 if (Array.isArray(raw)) {
                     const map = {};
                     for (const item of raw) {
-                        if (item?.steamid) {
-                            map[String(item.steamid)] = item;
-                        }
+                        if (item?.steamid) map[String(item.steamid)] = item;
                     }
-                    this.accounts = this._normalizeAccounts(map);
+                    this._applyRaw({ accounts: map });
                     this.save();
                     return;
                 }
-                if (raw && typeof raw.accounts === "object") {
-                    this.accounts = this._normalizeAccounts(raw.accounts);
+                if (raw && typeof raw === "object") {
+                    this._applyRaw(raw);
                     this.save();
                     return;
                 }
             } catch {}
         }
 
-        this.accounts = {};
+        this._applyRaw({});
+    }
+
+    _applyRaw(raw) {
+        this.accounts = this._normalizeAccounts(raw.accounts || {});
+        this.profiles = this._normalizeProfiles(raw.profiles || {});
+        if (Object.keys(this.profiles).length === 0) {
+            this.profiles = {
+                Principal: {
+                    name: "Principal",
+                    games: DEFAULT_PROFILE_GAMES.map((g) => ({ ...g })),
+                },
+            };
+        }
+        const active = String(raw.activeProfile || "Principal");
+        this.activeProfile = this.profiles[active] ? active : Object.keys(this.profiles)[0];
+
+        const s = raw.settings || {};
+        this.settings = {
+            theme: ["steam_dark", "midnight_oled", "cyber_slate"].includes(s.theme) ? s.theme : "steam_dark",
+            farmingMode: ["simultaneous", "rotation"].includes(s.farmingMode) ? s.farmingMode : "simultaneous",
+            rotationBatchSize: Math.max(1, Math.min(32, Number(s.rotationBatchSize || 1))),
+            rotationIntervalMinutes: Math.max(1, Math.min(1440, Number(s.rotationIntervalMinutes || 30))),
+            globalTimerEnabled: Boolean(s.globalTimerEnabled),
+            globalTimerMinutes: Math.max(5, Math.min(10080, Number(s.globalTimerMinutes || 120))),
+            autoPauseOnRealGame: s.autoPauseOnRealGame !== false,
+            autoStart: s.autoStart !== false,
+        };
+        this.totalSessions = Math.max(0, Number(raw.totalSessions || 0));
     }
 
     _normalizeAccounts(rawAccounts) {
@@ -86,10 +133,42 @@ export class StateStore {
         return normalized;
     }
 
+    _normalizeProfiles(rawProfiles) {
+        const out = {};
+        for (const [name, pdata] of Object.entries(rawProfiles || {})) {
+            if (!pdata || typeof pdata !== "object") continue;
+            const seen = new Set();
+            const games = [];
+            for (const g of pdata.games || []) {
+                const aid = Number(g?.appid);
+                if (!Number.isInteger(aid) || aid <= 0 || seen.has(aid)) continue;
+                seen.add(aid);
+                games.push({
+                    appid: aid,
+                    name: String(g.name || `Juego ${aid}`),
+                    enabled: g.enabled !== false,
+                    targetHours: Math.max(0, Number(g.targetHours || 0)),
+                    totalFarmedSeconds: Math.max(0, Number(g.totalFarmedSeconds || 0)),
+                });
+                if (games.length >= 32) break;
+            }
+            out[String(name)] = { name: String(name), games };
+        }
+        return out;
+    }
+
     save() {
         fs.mkdirSync(this.dataDir, { recursive: true });
         const tmpPath = `${this.statePath}.tmp`;
-        fs.writeFileSync(tmpPath, JSON.stringify({ accounts: this.accounts }, null, 2), "utf8");
+        const payload = {
+            version: 4,
+            activeProfile: this.activeProfile,
+            totalSessions: this.totalSessions,
+            settings: this.settings,
+            profiles: this.profiles,
+            accounts: this.accounts,
+        };
+        fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");
         fs.renameSync(tmpPath, this.statePath);
     }
 
@@ -107,11 +186,7 @@ export class StateStore {
             detectedGames: [],
             totalFarmedSeconds: 0,
         };
-        this.accounts[sid] = {
-            ...existing,
-            ...patch,
-            steamid: sid,
-        };
+        this.accounts[sid] = { ...existing, ...patch, steamid: sid };
         this.save();
         return this.accounts[sid];
     }
@@ -126,10 +201,169 @@ export class StateStore {
         return false;
     }
 
+    getActiveProfile() {
+        return this.profiles[this.activeProfile];
+    }
+
+    setActiveProfile(name) {
+        if (!this.profiles[name]) return false;
+        this.activeProfile = name;
+        this.save();
+        return true;
+    }
+
+    createProfile(name) {
+        const cleaned = String(name || "").trim();
+        if (!cleaned) return { ok: false, error: "El nombre no puede estar vacío." };
+        if (this.profiles[cleaned]) return { ok: false, error: "Ya existe un perfil con ese nombre." };
+        this.profiles[cleaned] = { name: cleaned, games: [] };
+        this.activeProfile = cleaned;
+        this.save();
+        return { ok: true, name: cleaned };
+    }
+
+    duplicateProfile(sourceName, newName) {
+        const cleaned = String(newName || "").trim();
+        if (!this.profiles[sourceName]) return { ok: false, error: "Perfil origen no encontrado." };
+        if (!cleaned) return { ok: false, error: "El nombre no puede estar vacío." };
+        if (this.profiles[cleaned]) return { ok: false, error: "Ya existe un perfil con ese nombre." };
+        this.profiles[cleaned] = {
+            name: cleaned,
+            games: this.profiles[sourceName].games.map((g) => ({ ...g, totalFarmedSeconds: 0 })),
+        };
+        this.activeProfile = cleaned;
+        this.save();
+        return { ok: true, name: cleaned };
+    }
+
+    renameProfile(oldName, newName) {
+        const cleaned = String(newName || "").trim();
+        if (!this.profiles[oldName]) return { ok: false, error: "Perfil no encontrado." };
+        if (!cleaned) return { ok: false, error: "El nombre no puede estar vacío." };
+        if (cleaned === oldName) return { ok: true, name: cleaned };
+        if (this.profiles[cleaned]) return { ok: false, error: "Ya existe un perfil con ese nombre." };
+        const rebuilt = {};
+        for (const [k, v] of Object.entries(this.profiles)) {
+            if (k === oldName) {
+                rebuilt[cleaned] = { ...v, name: cleaned };
+            } else {
+                rebuilt[k] = v;
+            }
+        }
+        this.profiles = rebuilt;
+        if (this.activeProfile === oldName) this.activeProfile = cleaned;
+        this.save();
+        return { ok: true, name: cleaned };
+    }
+
+    deleteProfile(name) {
+        if (!this.profiles[name]) return { ok: false, error: "Perfil no encontrado." };
+        if (Object.keys(this.profiles).length <= 1) {
+            return { ok: false, error: "No puedes eliminar el único perfil existente." };
+        }
+        delete this.profiles[name];
+        if (this.activeProfile === name) {
+            this.activeProfile = Object.keys(this.profiles)[0];
+        }
+        this.save();
+        return { ok: true };
+    }
+
+    addProfileGame(appid, name = "") {
+        const aid = Number(appid);
+        const profile = this.getActiveProfile();
+        if (!Number.isInteger(aid) || aid <= 0) return { ok: false, error: "AppID inválido." };
+        if (profile.games.some((g) => g.appid === aid)) {
+            return { ok: false, error: "Este juego ya está en el perfil." };
+        }
+        if (profile.games.length >= 32) {
+            return { ok: false, error: "Límite de 32 juegos por perfil." };
+        }
+        profile.games.push({
+            appid: aid,
+            name: name || `Juego ${aid}`,
+            enabled: true,
+            targetHours: 0,
+            totalFarmedSeconds: 0,
+        });
+        this.save();
+        return { ok: true };
+    }
+
+    removeProfileGame(appid) {
+        const aid = Number(appid);
+        const profile = this.getActiveProfile();
+        const before = profile.games.length;
+        profile.games = profile.games.filter((g) => g.appid !== aid);
+        if (profile.games.length !== before) {
+            this.save();
+            return true;
+        }
+        return false;
+    }
+
+    toggleProfileGame(appid, enabled) {
+        const aid = Number(appid);
+        for (const g of this.getActiveProfile().games) {
+            if (g.appid === aid) {
+                g.enabled = Boolean(enabled);
+                this.save();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    setAllProfileGamesEnabled(enabled) {
+        for (const g of this.getActiveProfile().games) {
+            g.enabled = Boolean(enabled);
+        }
+        this.save();
+    }
+
+    setProfileGameTarget(appid, hours) {
+        const aid = Number(appid);
+        for (const g of this.getActiveProfile().games) {
+            if (g.appid === aid) {
+                g.targetHours = Math.max(0, Number(hours) || 0);
+                this.save();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    clearProfileGames() {
+        this.getActiveProfile().games = [];
+        this.save();
+    }
+
+    updateSettings(patch) {
+        this._applyRaw({
+            accounts: this.accounts,
+            profiles: this.profiles,
+            activeProfile: this.activeProfile,
+            totalSessions: this.totalSessions,
+            settings: { ...this.settings, ...patch },
+        });
+        this.save();
+        return this.settings;
+    }
+
+    importBase64(b64String) {
+        const decoded = Buffer.from(String(b64String || "").trim(), "base64").toString("utf8");
+        const raw = JSON.parse(decoded);
+        if (!raw || typeof raw !== "object" || typeof raw.accounts !== "object") {
+            throw new Error("Formato de respaldo inválido.");
+        }
+        this._applyRaw(raw);
+        this.save();
+    }
+
     exportBase64() {
-        const compact = {};
+        const compactAccounts = {};
         for (const [sid, acc] of Object.entries(this.accounts)) {
-            compact[sid] = {
+            compactAccounts[sid] = {
                 steamid: acc.steamid,
                 accountName: acc.accountName,
                 personaName: acc.personaName,
@@ -141,6 +375,13 @@ export class StateStore {
                 totalFarmedSeconds: acc.totalFarmedSeconds,
             };
         }
-        return Buffer.from(JSON.stringify({ accounts: compact }), "utf8").toString("base64");
+        const compact = {
+            activeProfile: this.activeProfile,
+            totalSessions: this.totalSessions,
+            settings: this.settings,
+            profiles: this.profiles,
+            accounts: compactAccounts,
+        };
+        return Buffer.from(JSON.stringify(compact), "utf8").toString("base64");
     }
 }

@@ -1,18 +1,18 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="steam_dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="noindex, nofollow">
   <meta name="theme-color" content="#0e141b">
-  <title>SteamFarmer Cloud — Multi-Account Idler</title>
+  <title>SteamFarmer v3.5 Cloud — Steam Hour &amp; Card Idler</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <div id="loginOverlay" class="overlay hidden">
     <div class="modal small">
-      <h2>Acceso a SteamFarmer Cloud</h2>
-      <p class="muted">Introduce la contraseña configurada en <code>PANEL_PASSWORD</code>.</p>
+      <h2>Acceso privado a SteamFarmer</h2>
+      <p class="muted small">Introduce la contraseña configurada en <code>PANEL_PASSWORD</code>.</p>
       <form id="loginForm" class="stack">
         <input id="loginPassword" type="password" placeholder="Contraseña del panel" required autocomplete="current-password">
         <button type="submit" class="btn primary">Entrar</button>
@@ -21,43 +21,217 @@
     </div>
   </div>
 
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-badge">SF</div>
-      <div>
-        <h1>STEAM FARMER CLOUD</h1>
-        <span class="muted small">Multi-Cuenta 24/7 para Render</span>
-      </div>
-    </div>
-    <div class="kpis">
-      <div class="kpi"><span class="kpi-lbl">Cuentas Activas</span><strong id="kpiAccounts">0</strong></div>
-      <div class="kpi"><span class="kpi-lbl">Juegos Farmeando</span><strong id="kpiGames">0</strong></div>
-      <div class="kpi"><span class="kpi-lbl">RAM Usada</span><strong id="kpiRam">0 MB</strong></div>
-      <div class="kpi"><span class="kpi-lbl">Uptime</span><strong id="kpiUptime">00:00:00</strong></div>
-    </div>
-    <div class="top-actions">
-      <button id="btnExportEnv" class="btn secondary">Respaldo Render</button>
-      <button id="btnLogout" class="btn ghost hidden">Salir</button>
-    </div>
+  <header class="mobile-header">
+    <button id="btnMenuToggle" class="btn ghost icon-btn" aria-label="Menú">☰</button>
+    <div class="mobile-title">🎮 STEAM FARMER</div>
+    <span id="mobileStatusPill" class="pill">0 activas</span>
   </header>
 
-  <main class="container">
-    <section class="toolbar">
-      <button id="btnOpenLink" class="btn primary">+ Vincular Cuenta (QR / Login)</button>
-      <button id="btnStartAll" class="btn success">Iniciar TODAS</button>
-      <button id="btnStopAll" class="btn danger">Detener TODAS</button>
-    </section>
+  <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
 
-    <section id="accountsGrid" class="accounts-grid"></section>
-
-    <section class="console-box">
-      <div class="console-hdr">
-        <h3>Consola en Vivo</h3>
-        <span class="muted small">Eventos Steamworks y Keep-Alive</span>
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar">
+      <div class="brand-box">
+        <div class="brand-title">🎮 STEAM FARMER</div>
+        <div class="muted xs">v3.5 • Cloud Multi-Account</div>
       </div>
-      <div id="logConsole" class="console-body"></div>
-    </section>
-  </main>
+
+      <div class="status-card">
+        <div id="sideCloudStatus" class="status-dot ok">● Cloud Activo (Render)</div>
+        <div id="sideAccountsCount" class="muted xs">0 cuentas vinculadas</div>
+      </div>
+
+      <div class="profile-picker">
+        <label class="micro-lbl" for="sideProfileSelect">PERFIL ACTIVO</label>
+        <select id="sideProfileSelect"></select>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-btn active" data-view="dashboard">🎯 <span>Dashboard</span></button>
+        <button class="nav-btn" data-view="multi">👥 <span>Multi-Cuenta</span></button>
+        <button class="nav-btn" data-view="library">📚 <span>Biblioteca</span></button>
+        <button class="nav-btn" data-view="profiles">🗂 <span>Perfiles</span></button>
+        <button class="nav-btn" data-view="scheduler">⏱ <span>Programador</span></button>
+        <button class="nav-btn" data-view="stats">📊 <span>Estadísticas &amp; Log</span></button>
+        <button class="nav-btn" data-view="settings">⚙ <span>Ajustes</span></button>
+      </nav>
+
+      <div class="tele-card">
+        <div class="micro-lbl">TELEMETRÍA</div>
+        <div id="sideTelemetry" class="tele-val">0 ctas • 0 MB RAM</div>
+      </div>
+    </aside>
+
+    <main class="view-host">
+      <section id="view-dashboard" class="view active">
+        <div class="view-header">
+          <div class="add-row">
+            <input id="dashAddInput" type="text" placeholder="Nombre del juego, AppID, URL de Steam o IDs separados por coma...">
+            <button id="btnDashAdd" class="btn primary">+ Buscar / Agregar</button>
+          </div>
+          <div class="filter-row">
+            <input id="dashFilterInput" type="text" placeholder="Filtrar juegos...">
+            <button id="btnDashEnableAll" class="btn secondary small-btn">☑ Activar todos</button>
+            <button id="btnDashDisableAll" class="btn secondary small-btn">☐ Desactivar todos</button>
+            <button id="btnDashClear" class="btn ghost small-btn danger-txt">🗑 Vaciar</button>
+            <span id="dashCountLbl" class="muted small ml-auto">0 / 32 Juegos</span>
+          </div>
+        </div>
+        <div id="dashGamesList" class="cards-scroll"></div>
+      </section>
+
+      <section id="view-multi" class="view">
+        <div class="view-header">
+          <h2>Multi-Cuenta Simultánea &amp; Detector por Cuenta</h2>
+          <p class="muted small">Todas tus cuentas vinculadas farmean en paralelo 24/7 desde la nube.</p>
+          <div class="toolbar">
+            <button id="btnOpenLink" class="btn primary">📱 Vincular cuenta (QR / Login)</button>
+            <button id="btnMultiStartAll" class="btn success">▶ Iniciar TODAS</button>
+            <button id="btnMultiStopAll" class="btn danger">⏹ Detener TODAS</button>
+          </div>
+        </div>
+        <div id="multiAccountsList" class="cards-scroll"></div>
+      </section>
+
+      <section id="view-library" class="view">
+        <div class="view-header">
+          <h2>Biblioteca &amp; Catálogo de Steam</h2>
+          <div class="tabs-inline">
+            <button class="subtab active" data-libtab="search">🔍 Buscar en Steam</button>
+            <button class="subtab" data-libtab="popular">⭐ Populares</button>
+          </div>
+          <div class="add-row mt-8">
+            <input id="libQueryInput" type="text" placeholder="Buscar juego en Steam Store o filtrar populares...">
+            <button id="btnLibSearch" class="btn primary">Buscar</button>
+          </div>
+        </div>
+        <div id="libResultsList" class="cards-scroll"></div>
+      </section>
+
+      <section id="view-profiles" class="view">
+        <div class="view-header">
+          <h2>Perfiles de Farmeo &amp; Respaldo</h2>
+          <div class="toolbar">
+            <button id="btnProfNew" class="btn primary">+ Nuevo Perfil</button>
+            <button id="btnProfExportTxt" class="btn secondary">📤 Exportar .txt</button>
+            <button id="btnProfExportJson" class="btn secondary">📤 Exportar .json</button>
+          </div>
+        </div>
+        <div id="profilesList" class="cards-scroll"></div>
+      </section>
+
+      <section id="view-scheduler" class="view">
+        <div class="view-header">
+          <h2>Modos de Farmeo &amp; Automatización</h2>
+        </div>
+        <div class="cards-scroll">
+          <div class="panel-card">
+            <h3>Modo de ejecución</h3>
+            <label class="radio-row"><input type="radio" name="farmMode" value="simultaneous"> <strong>Simultáneo (hasta 32 juegos por cuenta)</strong></label>
+            <label class="radio-row"><input type="radio" name="farmMode" value="rotation"> <strong>Rotación Inteligente</strong></label>
+            <div class="inline-fields">
+              <label>Juegos por lote: <input id="schedBatch" type="number" min="1" max="32" value="1"></label>
+              <label>Intervalo (min): <input id="schedInterval" type="number" min="1" max="1440" value="30"></label>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>Temporizador global de sesión</h3>
+            <label class="check-row"><input id="schedTimerEnabled" type="checkbox"> Activar auto-apagado tras tiempo límite</label>
+            <div class="inline-fields">
+              <label>Duración (minutos): <input id="schedTimerMins" type="number" min="5" max="10080" value="120"></label>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>Reglas inteligentes</h3>
+            <label class="check-row"><input id="schedAutoPause" type="checkbox"> Auto-pausar cuando abras un juego real en Steam</label>
+            <label class="check-row"><input id="schedAutoStart" type="checkbox"> Conectar cuentas automáticamente al iniciar el servidor</label>
+          </div>
+
+          <div>
+            <button id="btnSaveScheduler" class="btn success">💾 Guardar configuración</button>
+            <span id="schedFeedback" class="ok-txt ml-8"></span>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-stats" class="view">
+        <div class="view-header">
+          <h2>Estadísticas &amp; Consola de Actividad</h2>
+        </div>
+        <div class="cards-scroll">
+          <div class="kpi-grid">
+            <div class="kpi-card"><span class="micro-lbl">TIEMPO TOTAL</span><strong id="kpiTotalTime">0.0h</strong></div>
+            <div class="kpi-card"><span class="micro-lbl">SESIONES</span><strong id="kpiSessions">0</strong></div>
+            <div class="kpi-card"><span class="micro-lbl">CUENTAS / RAM</span><strong id="kpiWorkersRam">0 / 0 MB</strong></div>
+            <div class="kpi-card"><span class="micro-lbl">JUEGOS EN PERFIL</span><strong id="kpiProfileGames">0</strong></div>
+          </div>
+
+          <div class="panel-card">
+            <h3>Top Juegos por Horas</h3>
+            <div id="topGamesList" class="stack-sm"></div>
+          </div>
+
+          <div class="console-box">
+            <div class="console-hdr">
+              <strong>Registro de Actividad</strong>
+              <div class="row">
+                <button id="btnClearLogs" class="btn secondary small-btn">Limpiar</button>
+                <button id="btnDownloadLogs" class="btn secondary small-btn">Exportar .log</button>
+              </div>
+            </div>
+            <div id="logConsole" class="console-body"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-settings" class="view">
+        <div class="view-header">
+          <h2>Ajustes del Sistema &amp; Apariencia</h2>
+        </div>
+        <div class="cards-scroll">
+          <div class="panel-card">
+            <h3>Tema visual</h3>
+            <div class="row wrap">
+              <select id="setThemeSelect">
+                <option value="steam_dark">Steam Dark</option>
+                <option value="midnight_oled">Midnight OLED</option>
+                <option value="cyber_slate">Cyber Slate</option>
+              </select>
+              <button id="btnApplyTheme" class="btn primary">Aplicar tema</button>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>Respaldo &amp; Migración Render (<code>STEAM_STATE_B64</code>)</h3>
+            <p class="muted small">
+              Copia este bloque desde tu PC o desde este botón y pégalo en Render (Environment Variable <code>STEAM_STATE_B64</code>)
+              para que todas tus cuentas vinculadas y perfiles sobrevivan a cualquier reinicio.
+            </p>
+            <div class="row wrap">
+              <button id="btnExportEnv" class="btn primary">📤 Generar / Copiar STEAM_STATE_B64</button>
+              <button id="btnOpenImport" class="btn secondary">📥 Importar respaldo aquí</button>
+            </div>
+          </div>
+
+          <div id="logoutCard" class="panel-card hidden">
+            <h3>Sesión privada</h3>
+            <button id="btnLogout" class="btn danger">Cerrar sesión en este dispositivo</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="bottom-bar">
+    <div class="timer-box">
+      <div class="micro-lbl">SESIÓN ACTUAL</div>
+      <div id="bottomTimer" class="timer-val">00:00:00</div>
+    </div>
+    <div id="bottomModeInfo" class="muted small mode-info">Listo (Simultáneo)</div>
+    <button id="btnGlobalToggle" class="btn success big-btn">▶ INICIAR FARMEO</button>
+  </footer>
 
   <div id="linkModal" class="overlay hidden">
     <div class="modal">
@@ -66,18 +240,16 @@
         <button class="btn ghost close-modal" data-close="linkModal">✕</button>
       </div>
       <div class="tabs">
-        <button class="tab active" data-tab="qr">Código QR</button>
-        <button class="tab" data-tab="cred">Usuario y Contraseña</button>
+        <button class="tab active" data-tab="qr">📱 Código QR</button>
+        <button class="tab" data-tab="cred">🔑 Usuario y Contraseña</button>
       </div>
-
       <div id="tabQr" class="tab-panel">
         <div class="qr-wrap">
           <img id="qrImage" alt="QR de Steam" class="qr-img hidden">
           <p id="qrStatus" class="status-msg">Generando código QR...</p>
-          <button id="btnRegenQr" class="btn secondary">Generar nuevo QR</button>
+          <button id="btnRegenQr" class="btn secondary">🔄 Generar nuevo QR</button>
         </div>
       </div>
-
       <div id="tabCred" class="tab-panel hidden">
         <form id="credForm" class="stack">
           <input id="credUser" type="text" placeholder="Usuario de Steam (AccountName)" required>
@@ -96,6 +268,16 @@
     </div>
   </div>
 
+  <div id="searchPickerModal" class="overlay hidden">
+    <div class="modal wide">
+      <div class="modal-hdr">
+        <h3 id="searchPickerTitle">Resultados de búsqueda</h3>
+        <button class="btn ghost close-modal" data-close="searchPickerModal">✕</button>
+      </div>
+      <div id="searchPickerList" class="games-list"></div>
+    </div>
+  </div>
+
   <div id="gamesModal" class="overlay hidden">
     <div class="modal wide">
       <div class="modal-hdr">
@@ -104,20 +286,20 @@
       </div>
       <div class="modal-tools">
         <input id="gamesFilter" type="text" placeholder="Filtrar por nombre o AppID...">
-        <button id="btnDetectGames" class="btn secondary">Detectar biblioteca</button>
-        <button id="btnTop32" class="btn secondary">Top 32</button>
-        <button id="btnUnder2h" class="btn secondary">&lt; 2h (Cromos)</button>
+        <button id="btnDetectGames" class="btn secondary">🔄 Detectar biblioteca</button>
+        <button id="btnTop32" class="btn secondary">⚡ Top 32</button>
+        <button id="btnUnder2h" class="btn secondary">🃏 &lt; 2h (Cromos)</button>
         <button id="btnClearGames" class="btn ghost">Limpiar</button>
       </div>
       <div class="manual-row">
         <input id="manualAppId" type="text" placeholder="Agregar AppID manual o separados por coma (ej: 730, 440)">
         <button id="btnAddManual" class="btn secondary">+ Añadir ID</button>
-        <span id="gamesCountLbl" class="muted">0 / 32</span>
+        <span id="gamesCountLbl" class="muted small">0 / 32</span>
       </div>
       <div id="gamesList" class="games-list"></div>
       <div class="modal-ftr">
         <button class="btn ghost close-modal" data-close="gamesModal">Cancelar</button>
-        <button id="btnSaveGames" class="btn success">Guardar selección</button>
+        <button id="btnSaveGames" class="btn success">💾 Guardar selección</button>
       </div>
     </div>
   </div>
@@ -125,17 +307,29 @@
   <div id="exportModal" class="overlay hidden">
     <div class="modal">
       <div class="modal-hdr">
-        <h3>Respaldo para Render (STEAM_STATE_B64)</h3>
+        <h3>Respaldo STEAM_STATE_B64</h3>
         <button class="btn ghost close-modal" data-close="exportModal">✕</button>
       </div>
-      <p class="muted small">
-        En Render Free el disco es efímero tras reiniciar/redeploy. Copia este valor en la variable de entorno
-        <code>STEAM_STATE_B64</code> de tu servicio en Render para conservar tus cuentas vinculadas automáticamente.
-      </p>
+      <p class="muted small">Pega este texto en Render → Environment → <code>STEAM_STATE_B64</code>.</p>
       <textarea id="exportTextarea" rows="5" readonly></textarea>
       <div class="modal-ftr">
         <button id="btnCopyExport" class="btn primary">Copiar valor</button>
         <button class="btn ghost close-modal" data-close="exportModal">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="importModal" class="overlay hidden">
+    <div class="modal">
+      <div class="modal-hdr">
+        <h3>Importar respaldo STEAM_STATE_B64</h3>
+        <button class="btn ghost close-modal" data-close="importModal">✕</button>
+      </div>
+      <p class="muted small">Pega aquí el contenido generado por <code>export_to_render.py</code> para cargar tus cuentas al instante.</p>
+      <textarea id="importTextarea" rows="5" placeholder="Pega el código base64 aquí..."></textarea>
+      <div class="modal-ftr">
+        <button id="btnConfirmImport" class="btn success">Importar ahora</button>
+        <button class="btn ghost close-modal" data-close="importModal">Cancelar</button>
       </div>
     </div>
   </div>

@@ -7,6 +7,44 @@ import { EAuthSessionGuardType, EAuthTokenPlatformType, LoginSession } from "ste
 const MAX_GAMES = 32;
 const MAX_LOGS = 200;
 
+export const POPULAR_GAMES = {
+    730: "Counter-Strike 2",
+    440: "Team Fortress 2",
+    570: "Dota 2",
+    252490: "Rust",
+    105600: "Terraria",
+    271590: "Grand Theft Auto V",
+    1086940: "Baldur's Gate 3",
+    1172470: "Apex Legends",
+    550: "Left 4 Dead 2",
+    322330: "Don't Starve Together",
+    251570: "7 Days to Die",
+    381210: "Dead by Daylight",
+    289070: "Sid Meier's Civilization VI",
+    230410: "Warframe",
+    1091500: "Cyberpunk 2077",
+    431960: "Wallpaper Engine",
+    218620: "PAYDAY 2",
+    236390: "War Thunder",
+    1938090: "Call of Duty",
+    1245620: "ELDEN RING",
+    322170: "Geometry Dash",
+    1966720: "Lethal Company",
+    1943950: "Escape the Backrooms",
+    489830: "The Elder Scrolls V: Skyrim Special Edition",
+    413150: "Stardew Valley",
+    367520: "Hollow Knight",
+    4000: "Garry's Mod",
+    304930: "Unturned",
+    438100: "VRChat",
+    578080: "PUBG: BATTLEGROUNDS",
+    359550: "Tom Clancy's Rainbow Six Siege",
+    238960: "Path of Exile",
+    1085660: "Destiny 2",
+    1623730: "Palworld",
+    2379780: "Balatro",
+};
+
 function mapPersonaState(name) {
     switch (String(name || "online").toLowerCase()) {
         case "invisible":
@@ -33,6 +71,65 @@ function mapGuardType(type) {
     }
 }
 
+export async function searchSteamStore(query, limit = 12) {
+    const cleaned = String(query || "").trim();
+    if (!cleaned) return [];
+    const results = [];
+    const seen = new Set();
+
+    try {
+        const url = `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(cleaned)}&l=spanish&cc=US`;
+        const resp = await fetch(url, {
+            headers: { "User-Agent": "Mozilla/5.0 SteamFarmerWeb/1.0" },
+            signal: AbortSignal.timeout(6000),
+        });
+        if (resp.ok) {
+            const data = await resp.json();
+            for (const item of data?.items || []) {
+                const aid = Number(item.id);
+                if (!aid || seen.has(aid)) continue;
+                seen.add(aid);
+                const cents = item.price?.final;
+                const priceText = cents === 0 ? "Gratis" : cents ? `$${(cents / 100).toFixed(2)}` : "Info";
+                results.push({
+                    appid: aid,
+                    name: String(item.name || `Juego ${aid}`),
+                    priceText,
+                });
+                if (results.length >= limit) break;
+            }
+        }
+    } catch {}
+
+    if (!results.length) {
+        const qLower = cleaned.toLowerCase();
+        for (const [aid, pname] of Object.entries(POPULAR_GAMES)) {
+            if (pname.toLowerCase().includes(qLower)) {
+                results.push({ appid: Number(aid), name: pname, priceText: "Catálogo" });
+            }
+        }
+    }
+    return results;
+}
+
+export async function fetchAppTitle(appid) {
+    const aid = Number(appid);
+    if (POPULAR_GAMES[aid]) return POPULAR_GAMES[aid];
+    try {
+        const url = `https://store.steampowered.com/api/appdetails?appids=${aid}&l=spanish`;
+        const resp = await fetch(url, {
+            headers: { "User-Agent": "Mozilla/5.0 SteamFarmerWeb/1.0" },
+            signal: AbortSignal.timeout(5000),
+        });
+        if (resp.ok) {
+            const data = await resp.json();
+            const node = data?.[String(aid)];
+            if (node?.success && node.data?.name) return String(node.data.name);
+        }
+    } catch {}
+    return `Juego ${aid}`;
+}
+
 async function fetchPublicXmlGames(steamid) {
     try {
         const url = `https://steamcommunity.com/profiles/${encodeURIComponent(steamid)}/games/?tab=all&xml=1`;
@@ -43,8 +140,7 @@ async function fetchPublicXmlGames(steamid) {
         if (!resp.ok) return [];
         const xml = await resp.text();
         const games = [];
-        const blocks = xml.matchAll(/<game>([\s\S]*?)<\/game>/gi);
-        for (const match of blocks) {
+        for (const match of xml.matchAll(/<game>([\s\S]*?)<\/game>/gi)) {
             const block = match[1];
             const idMatch = block.match(/<appID>(\d+)<\/appID>/i);
             const nameMatch = block.match(/<name>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/name>/i);
@@ -75,6 +171,9 @@ export class CloudFarmerManager extends EventEmitter {
         this.runtime = new Map();
         this.authSessions = new Map();
         this.logs = [];
+        this.sessionStartAt = null;
+        this.rotationLastSwitch = Date.now();
+        this.rotationCursor = 0;
         this._unsavedSeconds = 0;
 
         for (const sid of Object.keys(this.store.accounts)) {
@@ -117,12 +216,32 @@ export class CloudFarmerManager extends EventEmitter {
         this.emit("log", entry);
     }
 
+    clearLogs() {
+        this.logs = [];
+        this._emitState();
+    }
+
     _emitState() {
         this.emit("state", this.getPublicSnapshot());
     }
 
+    _getBatchForAccount(acc) {
+        const list = acc.games.slice(0, MAX_GAMES);
+        if (this.store.settings.farmingMode !== "rotation" || list.length === 0) {
+            return list;
+        }
+        const batchSize = Math.max(1, Math.min(this.store.settings.rotationBatchSize, list.length));
+        const selected = [];
+        for (let i = 0; i < batchSize; i++) {
+            selected.push(list[(this.rotationCursor + i) % list.length]);
+        }
+        return selected;
+    }
+
     _tick() {
         let anyFarming = false;
+        const now = Date.now();
+
         for (const [sid, rt] of this.runtime.entries()) {
             if (rt.status === "farming") {
                 anyFarming = true;
@@ -134,10 +253,45 @@ export class CloudFarmerManager extends EventEmitter {
                 }
             }
         }
+
+        if (anyFarming && this.store.settings.farmingMode === "rotation") {
+            const intervalMs = this.store.settings.rotationIntervalMinutes * 60 * 1000;
+            if (now - this.rotationLastSwitch >= intervalMs) {
+                this.rotationLastSwitch = now;
+                this.rotationCursor += Math.max(1, this.store.settings.rotationBatchSize);
+                for (const [sid, client] of this.clients.entries()) {
+                    const rt = this._getRuntime(sid);
+                    const acc = this.store.accounts[sid];
+                    if (rt.status === "farming" && acc) {
+                        const batch = this._getBatchForAccount(acc);
+                        try {
+                            client.gamesPlayed(batch);
+                            rt.activeAppIds = batch;
+                        } catch {}
+                    }
+                }
+                this.addLog("INFO", "Rotación automática de lotes aplicada.");
+            }
+        }
+
+        if (anyFarming && this.store.settings.globalTimerEnabled && this.sessionStartAt) {
+            const limitMs = this.store.settings.globalTimerMinutes * 60 * 1000;
+            if (now - this.sessionStartAt >= limitMs) {
+                this.addLog("INFO", "Temporizador global completado. Deteniendo cuentas...");
+                this.stopAll();
+                return;
+            }
+        }
+
+        if (!anyFarming && this.clients.size === 0 && this.sessionStartAt !== null) {
+            this.sessionStartAt = null;
+        }
+
         if (this._unsavedSeconds >= 60) {
             this.store.save();
             this._unsavedSeconds = 0;
         }
+
         if (anyFarming) {
             this._emitState();
         }
@@ -165,30 +319,17 @@ export class CloudFarmerManager extends EventEmitter {
                 this._emitState();
                 await this.detectGames(steamid);
             }
-            this.emit("auth", {
-                event: "auth_success",
-                reqId,
-                steamid,
-                accountName,
-            });
+            this.emit("auth", { event: "auth_success", reqId, steamid, accountName });
         });
 
         session.on("timeout", () => {
             this.authSessions.delete(reqId);
-            this.emit("auth", {
-                event: "auth_error",
-                reqId,
-                error: "Tiempo de espera agotado. Genera un nuevo código.",
-            });
+            this.emit("auth", { event: "auth_error", reqId, error: "Tiempo de espera agotado." });
         });
 
         session.on("error", (err) => {
             this.authSessions.delete(reqId);
-            this.emit("auth", {
-                event: "auth_error",
-                reqId,
-                error: err?.message || String(err),
-            });
+            this.emit("auth", { event: "auth_error", reqId, error: err?.message || String(err) });
         });
     }
 
@@ -230,9 +371,7 @@ export class CloudFarmerManager extends EventEmitter {
 
     async submitGuardCode(reqId, code) {
         const session = this.authSessions.get(reqId);
-        if (!session) {
-            throw new Error("Sesión de autenticación expirada.");
-        }
+        if (!session) throw new Error("Sesión de autenticación expirada.");
         await session.submitSteamGuardCode(String(code || "").trim());
     }
 
@@ -255,6 +394,13 @@ export class CloudFarmerManager extends EventEmitter {
 
         this.stopAccount(sid, false);
 
+        if (this.sessionStartAt === null) {
+            this.sessionStartAt = Date.now();
+            this.rotationLastSwitch = Date.now();
+            this.store.totalSessions += 1;
+            this.store.save();
+        }
+
         const rt = this._getRuntime(sid);
         rt.status = "connecting";
         rt.errorMessage = "";
@@ -262,10 +408,7 @@ export class CloudFarmerManager extends EventEmitter {
         rt.blocked = false;
         this._emitState();
 
-        const client = new SteamUser({
-            autoRelogin: true,
-            renewRefreshTokens: true,
-        });
+        const client = new SteamUser({ autoRelogin: true, renewRefreshTokens: true });
         this.clients.set(sid, client);
 
         client.on("refreshToken", (newToken) => {
@@ -278,10 +421,11 @@ export class CloudFarmerManager extends EventEmitter {
             const currentAcc = this.store.accounts[sid];
             if (!currentAcc) return;
             client.setPersona(mapPersonaState(currentAcc.personaState));
-            const desired = currentAcc.games.slice(0, MAX_GAMES);
-            const active = rt.blocked && currentAcc.autoPause ? [] : desired;
+            const desired = this._getBatchForAccount(currentAcc);
+            const useAutoPause = this.store.settings.autoPauseOnRealGame && currentAcc.autoPause;
+            const active = rt.blocked && useAutoPause ? [] : desired;
             client.gamesPlayed(active);
-            rt.status = rt.blocked && currentAcc.autoPause ? "paused_real_game" : "farming";
+            rt.status = rt.blocked && useAutoPause ? "paused_real_game" : "farming";
             rt.activeAppIds = active;
             rt.errorMessage = "";
             this.addLog("OK", `${currentAcc.personaName || sid}: Farmeando ${active.length} juegos.`);
@@ -301,18 +445,18 @@ export class CloudFarmerManager extends EventEmitter {
             if (!currentAcc) return;
             rt.blocked = Boolean(blocked);
             rt.playingRealApp = Number(playingApp || 0);
-            if (currentAcc.autoPause) {
+            if (this.store.settings.autoPauseOnRealGame && currentAcc.autoPause) {
                 if (rt.blocked) {
                     client.gamesPlayed([]);
                     rt.status = "paused_real_game";
                     rt.activeAppIds = [];
-                    this.addLog("WARN", `${currentAcc.personaName || sid}: Auto-pausado (jugando AppID ${rt.playingRealApp}).`);
+                    this.addLog("WARN", `${currentAcc.personaName || sid}: Auto-pausado (AppID ${rt.playingRealApp}).`);
                 } else {
-                    const desired = currentAcc.games.slice(0, MAX_GAMES);
+                    const desired = this._getBatchForAccount(currentAcc);
                     client.gamesPlayed(desired);
                     rt.status = "farming";
                     rt.activeAppIds = desired;
-                    this.addLog("INFO", `${currentAcc.personaName || sid}: Reanudado automáticamente.`);
+                    this.addLog("INFO", `${currentAcc.personaName || sid}: Reanudado.`);
                 }
                 this._emitState();
             }
@@ -363,6 +507,9 @@ export class CloudFarmerManager extends EventEmitter {
         rt.status = "disconnected";
         rt.activeAppIds = [];
         rt.playingRealApp = 0;
+        if (this.clients.size === 0) {
+            this.sessionStartAt = null;
+        }
         if (logDisconnect) {
             this.addLog("INFO", `${sid}: Detenido.`);
             this.store.save();
@@ -388,8 +535,10 @@ export class CloudFarmerManager extends EventEmitter {
 
     stopAll() {
         for (const sid of Array.from(this.clients.keys())) {
-            this.stopAccount(sid);
+            this.stopAccount(sid, false);
         }
+        this.sessionStartAt = null;
+        this.addLog("INFO", "Todas las cuentas detenidas.");
         this.store.save();
         this._emitState();
     }
@@ -401,11 +550,21 @@ export class CloudFarmerManager extends EventEmitter {
         const client = this.clients.get(sid);
         const rt = this._getRuntime(sid);
         if (client && rt.status === "farming") {
-            client.gamesPlayed(clean);
-            rt.activeAppIds = clean;
+            const batch = this._getBatchForAccount(acc);
+            client.gamesPlayed(batch);
+            rt.activeAppIds = batch;
         }
         this._emitState();
         return acc.games;
+    }
+
+    applyProfileToAccount(steamid, profileName) {
+        const prof = this.store.profiles[profileName || this.store.activeProfile];
+        if (!prof) return { ok: false, error: "Perfil no encontrado." };
+        const enabledIds = prof.games.filter((g) => g.enabled).map((g) => g.appid).slice(0, MAX_GAMES);
+        if (!enabledIds.length) return { ok: false, error: "El perfil no tiene juegos activos." };
+        this.updateGames(steamid, enabledIds);
+        return { ok: true, count: enabledIds.length };
     }
 
     updateOptions(steamid, opts) {
@@ -413,15 +572,9 @@ export class CloudFarmerManager extends EventEmitter {
         const acc = this.store.accounts[sid];
         if (!acc) return null;
         const patch = {};
-        if (["online", "invisible", "away"].includes(opts.personaState)) {
-            patch.personaState = opts.personaState;
-        }
-        if (typeof opts.autoPause === "boolean") {
-            patch.autoPause = opts.autoPause;
-        }
-        if (typeof opts.enabled === "boolean") {
-            patch.enabled = opts.enabled;
-        }
+        if (["online", "invisible", "away"].includes(opts.personaState)) patch.personaState = opts.personaState;
+        if (typeof opts.autoPause === "boolean") patch.autoPause = opts.autoPause;
+        if (typeof opts.enabled === "boolean") patch.enabled = opts.enabled;
         const updated = this.store.upsertAccount(sid, patch);
         const client = this.clients.get(sid);
         const rt = this._getRuntime(sid);
@@ -432,11 +585,12 @@ export class CloudFarmerManager extends EventEmitter {
                 } catch {}
             }
             if (typeof patch.autoPause === "boolean") {
-                const active = rt.blocked && updated.autoPause ? [] : updated.games.slice(0, MAX_GAMES);
+                const useAuto = this.store.settings.autoPauseOnRealGame && updated.autoPause;
+                const active = rt.blocked && useAuto ? [] : this._getBatchForAccount(updated);
                 try {
                     client.gamesPlayed(active);
                     rt.activeAppIds = active;
-                    rt.status = rt.blocked && updated.autoPause ? "paused_real_game" : "farming";
+                    rt.status = rt.blocked && useAuto ? "paused_real_game" : "farming";
                 } catch {}
             }
         }
@@ -466,7 +620,7 @@ export class CloudFarmerManager extends EventEmitter {
                 patch.games = games.slice(0, MAX_GAMES).map((g) => g.appid);
             }
             this.store.upsertAccount(sid, patch);
-            this.addLog("INFO", `${acc?.personaName || sid}: ${games.length} juegos detectados en Biblioteca Steam.`);
+            this.addLog("INFO", `${acc?.personaName || sid}: ${games.length} juegos detectados.`);
             this._emitState();
             return games;
         } catch {
@@ -481,7 +635,6 @@ export class CloudFarmerManager extends EventEmitter {
             const liveGames = await this._fetchOwnedAppsWithClient(sid, client);
             if (liveGames.length > 0) return liveGames;
         }
-
         const xmlGames = await fetchPublicXmlGames(sid);
         if (xmlGames.length > 0) {
             const acc = this.store.accounts[sid];
@@ -490,7 +643,7 @@ export class CloudFarmerManager extends EventEmitter {
                 patch.games = xmlGames.slice(0, MAX_GAMES).map((g) => g.appid);
             }
             this.store.upsertAccount(sid, patch);
-            this.addLog("INFO", `${acc?.personaName || sid}: ${xmlGames.length} juegos detectados (Perfil Público).`);
+            this.addLog("INFO", `${acc?.personaName || sid}: ${xmlGames.length} juegos detectados (Público).`);
             this._emitState();
         }
         return xmlGames;
@@ -532,21 +685,64 @@ export class CloudFarmerManager extends EventEmitter {
 
         let farmingAccounts = 0;
         let activeGames = 0;
+        let totalFarmedSeconds = 0;
         for (const acc of accounts) {
+            totalFarmedSeconds += acc.totalFarmedSeconds;
             if (acc.status === "farming") {
                 farmingAccounts += 1;
                 activeGames += acc.activeAppIds.length;
             }
         }
 
+        const topMap = new Map();
+        for (const p of Object.values(this.store.profiles)) {
+            for (const g of p.games) {
+                if (!topMap.has(g.appid)) {
+                    topMap.set(g.appid, { appid: g.appid, name: g.name, totalSeconds: g.totalFarmedSeconds });
+                } else {
+                    topMap.get(g.appid).totalSeconds += g.totalFarmedSeconds;
+                }
+            }
+        }
+        for (const acc of accounts) {
+            for (const g of acc.detectedGames || []) {
+                if (!topMap.has(g.appid)) {
+                    topMap.set(g.appid, { appid: g.appid, name: g.name, totalSeconds: (g.playtimeMinutes || 0) * 60 });
+                }
+            }
+        }
+        const topGames = Array.from(topMap.values())
+            .sort((a, b) => b.totalSeconds - a.totalSeconds)
+            .slice(0, 6);
+
+        const now = Date.now();
+        const sessionElapsedSeconds = this.sessionStartAt ? Math.floor((now - this.sessionStartAt) / 1000) : 0;
+        const rotationRemainingSeconds =
+            this.sessionStartAt && this.store.settings.farmingMode === "rotation"
+                ? Math.max(0, Math.floor((this.store.settings.rotationIntervalMinutes * 60000 - (now - this.rotationLastSwitch)) / 1000))
+                : null;
+        const globalTimerRemainingSeconds =
+            this.sessionStartAt && this.store.settings.globalTimerEnabled
+                ? Math.max(0, Math.floor((this.store.settings.globalTimerMinutes * 60000 - (now - this.sessionStartAt)) / 1000))
+                : null;
+
         return {
             accounts,
+            profiles: this.store.profiles,
+            activeProfile: this.store.activeProfile,
+            settings: this.store.settings,
+            totalSessions: this.store.totalSessions,
+            topGames,
             summary: {
                 farmingAccounts,
                 activeGames,
                 totalAccounts: accounts.length,
+                totalFarmedSeconds,
                 memoryMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10,
-                uptimeSeconds: Math.floor((Date.now() - this.bootTime) / 1000),
+                uptimeSeconds: Math.floor((now - this.bootTime) / 1000),
+                sessionElapsedSeconds,
+                rotationRemainingSeconds,
+                globalTimerRemainingSeconds,
             },
             logs: this.logs,
         };
