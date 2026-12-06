@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SteamFarmer Cloud — Multi-Account Idler</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="loginOverlay" class="overlay hidden">
+    <div class="modal small">
+      <h2>Acceso a SteamFarmer Cloud</h2>
+      <p class="muted">Introduce la contraseña configurada en <code>PANEL_PASSWORD</code>.</p>
+      <form id="loginForm" class="stack">
+        <input id="loginPassword" type="password" placeholder="Contraseña del panel" required autocomplete="current-password">
+        <button type="submit" class="btn primary">Entrar</button>
+        <p id="loginError" class="error-text"></p>
+      </form>
+    </div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">SF</div>
+      <div>
+        <h1>STEAM FARMER CLOUD</h1>
+        <span class="muted small">Multi-Cuenta 24/7 para Render</span>
+      </div>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><span class="kpi-lbl">Cuentas Activas</span><strong id="kpiAccounts">0</strong></div>
+      <div class="kpi"><span class="kpi-lbl">Juegos Farmeando</span><strong id="kpiGames">0</strong></div>
+      <div class="kpi"><span class="kpi-lbl">RAM Usada</span><strong id="kpiRam">0 MB</strong></div>
+      <div class="kpi"><span class="kpi-lbl">Uptime</span><strong id="kpiUptime">00:00:00</strong></div>
+    </div>
+    <div class="top-actions">
+      <button id="btnExportEnv" class="btn secondary">Respaldo Render</button>
+      <button id="btnLogout" class="btn ghost hidden">Salir</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="toolbar">
+      <button id="btnOpenLink" class="btn primary">+ Vincular Cuenta (QR / Login)</button>
+      <button id="btnStartAll" class="btn success">Iniciar TODAS</button>
+      <button id="btnStopAll" class="btn danger">Detener TODAS</button>
+    </section>
+
+    <section id="accountsGrid" class="accounts-grid"></section>
+
+    <section class="console-box">
+      <div class="console-hdr">
+        <h3>Consola en Vivo</h3>
+        <span class="muted small">Eventos Steamworks y Keep-Alive</span>
+      </div>
+      <div id="logConsole" class="console-body"></div>
+    </section>
+  </main>
+
+  <div id="linkModal" class="overlay hidden">
+    <div class="modal">
+      <div class="modal-hdr">
+        <h3>Vincular cuenta de Steam</h3>
+        <button class="btn ghost close-modal" data-close="linkModal">✕</button>
+      </div>
+      <div class="tabs">
+        <button class="tab active" data-tab="qr">Código QR</button>
+        <button class="tab" data-tab="cred">Usuario y Contraseña</button>
+      </div>
+
+      <div id="tabQr" class="tab-panel">
+        <div class="qr-wrap">
+          <img id="qrImage" alt="QR de Steam" class="qr-img hidden">
+          <p id="qrStatus" class="status-msg">Generando código QR...</p>
+          <button id="btnRegenQr" class="btn secondary">Generar nuevo QR</button>
+        </div>
+      </div>
+
+      <div id="tabCred" class="tab-panel hidden">
+        <form id="credForm" class="stack">
+          <input id="credUser" type="text" placeholder="Usuario de Steam (AccountName)" required>
+          <input id="credPass" type="password" placeholder="Contraseña" required>
+          <button type="submit" class="btn primary">Iniciar sesión</button>
+        </form>
+        <div id="guardBox" class="guard-box hidden">
+          <p id="guardInfo" class="warn-text"></p>
+          <div id="guardInputRow" class="row">
+            <input id="guardCode" type="text" placeholder="Código Steam Guard">
+            <button id="btnSubmitGuard" class="btn success">Enviar</button>
+          </div>
+        </div>
+        <p id="credStatus" class="status-msg"></p>
+      </div>
+    </div>
+  </div>
+
+  <div id="gamesModal" class="overlay hidden">
+    <div class="modal wide">
+      <div class="modal-hdr">
+        <h3 id="gamesModalTitle">Juegos de la cuenta</h3>
+        <button class="btn ghost close-modal" data-close="gamesModal">✕</button>
+      </div>
+      <div class="modal-tools">
+        <input id="gamesFilter" type="text" placeholder="Filtrar por nombre o AppID...">
+        <button id="btnDetectGames" class="btn secondary">Detectar biblioteca</button>
+        <button id="btnTop32" class="btn secondary">Top 32</button>
+        <button id="btnUnder2h" class="btn secondary">&lt; 2h (Cromos)</button>
+        <button id="btnClearGames" class="btn ghost">Limpiar</button>
+      </div>
+      <div class="manual-row">
+        <input id="manualAppId" type="text" placeholder="Agregar AppID manual o separados por coma (ej: 730, 440)">
+        <button id="btnAddManual" class="btn secondary">+ Añadir ID</button>
+        <span id="gamesCountLbl" class="muted">0 / 32</span>
+      </div>
+      <div id="gamesList" class="games-list"></div>
+      <div class="modal-ftr">
+        <button class="btn ghost close-modal" data-close="gamesModal">Cancelar</button>
+        <button id="btnSaveGames" class="btn success">Guardar selección</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="exportModal" class="overlay hidden">
+    <div class="modal">
+      <div class="modal-hdr">
+        <h3>Respaldo para Render (STEAM_STATE_B64)</h3>
+        <button class="btn ghost close-modal" data-close="exportModal">✕</button>
+      </div>
+      <p class="muted small">
+        En Render Free el disco es efímero tras reiniciar/redeploy. Copia este valor en la variable de entorno
+        <code>STEAM_STATE_B64</code> de tu servicio en Render para conservar tus cuentas vinculadas automáticamente.
+      </p>
+      <textarea id="exportTextarea" rows="5" readonly></textarea>
+      <div class="modal-ftr">
+        <button id="btnCopyExport" class="btn primary">Copiar valor</button>
+        <button class="btn ghost close-modal" data-close="exportModal">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

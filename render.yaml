@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: steam-farmer
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: PANEL_PASSWORD
+        sync: false
+      - key: AUTO_START
+        value: "true"
+      - key: STEAM_STATE_B64
+        sync: false
