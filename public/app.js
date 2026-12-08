@@ -26,6 +26,10 @@ const state = {
   selectedGames: new Set(),
   eventSource: null,
   passwordRequired: false,
+  dashSig: "",
+  dashRefs: new Map(),
+  multiSig: "",
+  multiRefs: new Map(),
 };
 
 function showToast(message, level = "info") {
@@ -223,6 +227,28 @@ function renderCurrentView() {
   }
 }
 
+function makeAvatarFallback(displayName) {
+  const fb = document.createElement("div");
+  fb.className = "acc-avatar-fallback";
+  fb.textContent = displayName.slice(0, 2).toUpperCase();
+  return fb;
+}
+
+function wireSteamThumb(img, appid) {
+  img.src = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appid}/header.jpg`;
+  img.alt = String(appid);
+  img.loading = "lazy";
+  img.dataset.triedFallback = "0";
+  img.addEventListener("error", () => {
+    if (img.dataset.triedFallback === "0") {
+      img.dataset.triedFallback = "1";
+      img.src = `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg`;
+    } else {
+      img.classList.add("hidden");
+    }
+  });
+}
+
 function renderDashboard() {
   const prof = state.profiles[state.activeProfile] || { games: [] };
   const games = prof.games || [];
@@ -233,11 +259,31 @@ function renderDashboard() {
   const filtered = games.filter((g) => !filter || g.name.toLowerCase().includes(filter) || String(g.appid).includes(filter));
 
   const list = document.getElementById("dashGamesList");
-  list.innerHTML = "";
   if (!filtered.length) {
+    state.dashSig = "";
+    state.dashRefs.clear();
     list.innerHTML = `<div class="panel-card muted">No hay juegos en este perfil. Agrega uno arriba o ve a Biblioteca.</div>`;
     return;
   }
+
+  const sig = `${state.activeProfile}|${filter}|` + filtered.map((g) => `${g.appid}:${g.name}:${g.enabled}:${g.targetHours}`).join(",");
+  if (sig === state.dashSig) {
+    for (const g of filtered) {
+      const ref = state.dashRefs.get(g.appid);
+      if (!ref) continue;
+      const targetTxt = g.targetHours > 0 ? `Meta: ${g.targetHours}h` : "Sin límite";
+      ref.subEl.textContent = `AppID: ${g.appid} • ${fmtHours(g.totalFarmedSeconds)} • ${targetTxt}`;
+      if (ref.fill && g.targetHours > 0) {
+        const pct = Math.min(100, Math.round(((g.totalFarmedSeconds / 3600) / g.targetHours) * 100));
+        ref.fill.style.width = `${pct}%`;
+      }
+    }
+    return;
+  }
+
+  state.dashSig = sig;
+  state.dashRefs.clear();
+  list.innerHTML = "";
 
   for (const g of filtered) {
     const card = document.createElement("div");
@@ -252,9 +298,7 @@ function renderDashboard() {
 
     const img = document.createElement("img");
     img.className = "game-thumb";
-    img.src = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.appid}/header.jpg`;
-    img.alt = g.name;
-    img.loading = "lazy";
+    wireSteamThumb(img, g.appid);
 
     const main = document.createElement("div");
     main.className = "card-main";
@@ -267,11 +311,12 @@ function renderDashboard() {
     subEl.textContent = `AppID: ${g.appid} • ${fmtHours(g.totalFarmedSeconds)} • ${targetTxt}`;
     main.append(titleEl, subEl);
 
+    let fill = null;
     if (g.targetHours > 0) {
       const pct = Math.min(100, Math.round(((g.totalFarmedSeconds / 3600) / g.targetHours) * 100));
       const track = document.createElement("div");
       track.className = "progress-track";
-      const fill = document.createElement("div");
+      fill = document.createElement("div");
       fill.className = "progress-fill";
       fill.style.width = `${pct}%`;
       track.appendChild(fill);
@@ -302,44 +347,75 @@ function renderDashboard() {
     actions.append(targetBtn, delBtn);
     card.append(chk, img, main, actions);
     list.appendChild(card);
+    state.dashRefs.set(g.appid, { subEl, fill });
   }
+}
+
+function computeAccountStatusDisplay(acc) {
+  let pillClass = "";
+  let statusText = "Desconectada";
+  if (acc.status === "farming") {
+    pillClass = "farming";
+    statusText = `▶ Farmeando ${acc.activeAppIds.length} juegos (${fmtDuration(acc.sessionSeconds)})`;
+  } else if (acc.status === "connecting") {
+    statusText = "⏳ Conectando...";
+  } else if (acc.status === "paused_real_game") {
+    pillClass = "paused";
+    statusText = `⏸ Auto-pausado (AppID ${acc.playingRealApp})`;
+  } else if (acc.status === "cooldown") {
+    pillClass = "paused";
+    statusText = `⏳ Reanudando en ${fmtDuration(acc.resumeRemainingSeconds || 0)}`;
+  } else if (acc.status === "scheduled_pause") {
+    pillClass = "paused";
+    statusText = "🌙 Pausado por horario";
+  } else if (acc.status === "reconnecting") {
+    pillClass = "paused";
+    statusText = `🔄 Reconectando en ${fmtDuration(acc.reconnectRemainingSeconds || 0)}`;
+  } else if (acc.status === "error") {
+    pillClass = "error";
+    statusText = `⚠ ${acc.errorMessage || "Error"}`;
+  }
+  const active = ["farming", "connecting", "paused_real_game", "cooldown", "scheduled_pause", "reconnecting"].includes(acc.status);
+  return { pillClass, statusText, active };
 }
 
 function renderMultiAccounts() {
   const list = document.getElementById("multiAccountsList");
-  list.innerHTML = "";
   if (!state.accounts.length) {
+    state.multiSig = "";
+    state.multiRefs.clear();
     list.innerHTML = `<div class="panel-card muted">No hay cuentas vinculadas todavía. Pulsa "📱 Vincular cuenta" o importa tu respaldo en Ajustes.</div>`;
     return;
   }
 
+  const sig = `${state.activeProfile}|` + state.accounts.map((a) => {
+    const preview = (a.activeAppIds.length ? a.activeAppIds : a.games) || [];
+    return `${a.steamid}:${a.pinned}:${a.alias}:${a.personaName}:${a.avatarUrl}:${a.customTitle}:${a.personaState}:${a.autoPause}:${a.games.length}:${preview.slice(0, 6).join(",")}`;
+  }).join("|");
+
+  if (sig === state.multiSig) {
+    for (const acc of state.accounts) {
+      const ref = state.multiRefs.get(acc.steamid);
+      if (!ref) continue;
+      const { pillClass, statusText, active } = computeAccountStatusDisplay(acc);
+      ref.card.className = `account-card ${acc.status === "farming" ? "farming" : ""}`;
+      ref.pill.className = `pill ${pillClass}`;
+      ref.pill.textContent = statusText;
+      ref.subEl.textContent = `${acc.accountName || "-"} • ${acc.steamid} • ${fmtHours(acc.totalFarmedSeconds)}${acc.customTitle ? ` • Título: "${acc.customTitle}"` : ""}`;
+      ref.toggleBtn.className = active ? "btn danger" : "btn success";
+      ref.toggleBtn.textContent = active ? "⏹ Detener" : "▶ Farmear";
+    }
+    return;
+  }
+
+  state.multiSig = sig;
+  state.multiRefs.clear();
+  list.innerHTML = "";
+
   for (const acc of state.accounts) {
     const card = document.createElement("div");
     card.className = `account-card ${acc.status === "farming" ? "farming" : ""}`;
-
-    let pillClass = "";
-    let statusText = "Desconectada";
-    if (acc.status === "farming") {
-      pillClass = "farming";
-      statusText = `▶ Farmeando ${acc.activeAppIds.length} juegos (${fmtDuration(acc.sessionSeconds)})`;
-    } else if (acc.status === "connecting") {
-      statusText = "⏳ Conectando...";
-    } else if (acc.status === "paused_real_game") {
-      pillClass = "paused";
-      statusText = `⏸ Auto-pausado (AppID ${acc.playingRealApp})`;
-    } else if (acc.status === "cooldown") {
-      pillClass = "paused";
-      statusText = `⏳ Reanudando en ${fmtDuration(acc.resumeRemainingSeconds || 0)}`;
-    } else if (acc.status === "scheduled_pause") {
-      pillClass = "paused";
-      statusText = "🌙 Pausado por horario";
-    } else if (acc.status === "reconnecting") {
-      pillClass = "paused";
-      statusText = `🔄 Reconectando en ${fmtDuration(acc.reconnectRemainingSeconds || 0)}`;
-    } else if (acc.status === "error") {
-      pillClass = "error";
-      statusText = `⚠ ${acc.errorMessage || "Error"}`;
-    }
+    const { pillClass, statusText, active } = computeAccountStatusDisplay(acc);
 
     const displayName = acc.alias || acc.personaName || acc.accountName || acc.steamid;
     const top = document.createElement("div");
@@ -353,12 +429,10 @@ function renderMultiAccounts() {
       av.src = acc.avatarUrl;
       av.alt = displayName;
       av.loading = "lazy";
+      av.addEventListener("error", () => av.replaceWith(makeAvatarFallback(displayName)));
       ident.appendChild(av);
     } else {
-      const fb = document.createElement("div");
-      fb.className = "acc-avatar-fallback";
-      fb.textContent = displayName.slice(0, 2).toUpperCase();
-      ident.appendChild(fb);
+      ident.appendChild(makeAvatarFallback(displayName));
     }
 
     const titleWrap = document.createElement("div");
@@ -385,9 +459,7 @@ function renderMultiAccounts() {
       for (const aid of previewIds.slice(0, 6)) {
         const thumb = document.createElement("img");
         thumb.className = "mini-thumb";
-        thumb.src = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${aid}/header.jpg`;
-        thumb.alt = String(aid);
-        thumb.loading = "lazy";
+        wireSteamThumb(thumb, aid);
         strip.appendChild(thumb);
       }
       if (previewIds.length > 6) {
@@ -460,12 +532,14 @@ function renderMultiAccounts() {
         .catch((e) => showToast(e.message, "error"));
     });
 
-    const active = ["farming", "connecting", "paused_real_game", "cooldown", "scheduled_pause", "reconnecting"].includes(acc.status);
     const toggleBtn = document.createElement("button");
     toggleBtn.className = active ? "btn danger" : "btn success";
     toggleBtn.textContent = active ? "⏹ Detener" : "▶ Farmear";
     toggleBtn.addEventListener("click", () => {
-      api(`/api/accounts/${acc.steamid}/${active ? "stop" : "start"}`, "POST").catch((e) => showToast(e.message, "error"));
+      const isNowActive = ["farming", "connecting", "paused_real_game", "cooldown", "scheduled_pause", "reconnecting"].includes(
+        (state.accounts.find((x) => x.steamid === acc.steamid) || {}).status
+      );
+      api(`/api/accounts/${acc.steamid}/${isNowActive ? "stop" : "start"}`, "POST").catch((e) => showToast(e.message, "error"));
     });
 
     const delBtn = document.createElement("button");
@@ -479,6 +553,7 @@ function renderMultiAccounts() {
     actions.append(gamesBtn, pinBtn, editBtn, applyProfBtn, toggleBtn, delBtn);
     card.append(opts, actions);
     list.appendChild(card);
+    state.multiRefs.set(acc.steamid, { card, pill, subEl, toggleBtn });
   }
 }
 
