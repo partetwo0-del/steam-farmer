@@ -192,6 +192,7 @@ export class CloudFarmerManager extends EventEmitter {
             sessionSeconds: 0,
             playingRealApp: 0,
             blocked: false,
+            resumeAt: null,
         };
     }
 
@@ -239,17 +240,35 @@ export class CloudFarmerManager extends EventEmitter {
     }
 
     _tick() {
+        let anyActive = false;
         let anyFarming = false;
         const now = Date.now();
 
         for (const [sid, rt] of this.runtime.entries()) {
             if (rt.status === "farming") {
+                anyActive = true;
                 anyFarming = true;
                 rt.sessionSeconds += 1;
                 const acc = this.store.accounts[sid];
                 if (acc) {
                     acc.totalFarmedSeconds += 1;
                     this._unsavedSeconds += 1;
+                }
+            } else if (rt.status === "cooldown") {
+                anyActive = true;
+                if (rt.resumeAt && now >= rt.resumeAt && !rt.blocked) {
+                    const client = this.clients.get(sid);
+                    const acc = this.store.accounts[sid];
+                    if (client && acc) {
+                        const desired = this._getBatchForAccount(acc);
+                        try {
+                            client.gamesPlayed(desired);
+                            rt.status = "farming";
+                            rt.activeAppIds = desired;
+                            rt.resumeAt = null;
+                            this.addLog("OK", `${acc.personaName || sid}: Cooldown completado. Farmeo reanudado.`);
+                        } catch {}
+                    }
                 }
             }
         }
@@ -292,7 +311,7 @@ export class CloudFarmerManager extends EventEmitter {
             this._unsavedSeconds = 0;
         }
 
-        if (anyFarming) {
+        if (anyActive) {
             this._emitState();
         }
     }
@@ -513,13 +532,23 @@ export class CloudFarmerManager extends EventEmitter {
                     client.gamesPlayed([]);
                     rt.status = "paused_real_game";
                     rt.activeAppIds = [];
+                    rt.resumeAt = null;
                     this.addLog("WARN", `${currentAcc.personaName || sid}: Auto-pausado (AppID ${rt.playingRealApp}).`);
-                } else {
-                    const desired = this._getBatchForAccount(currentAcc);
-                    client.gamesPlayed(desired);
-                    rt.status = "farming";
-                    rt.activeAppIds = desired;
-                    this.addLog("INFO", `${currentAcc.personaName || sid}: Reanudado.`);
+                } else if (rt.status === "paused_real_game") {
+                    const waitMins = Math.max(0, Number(this.store.settings.adaptiveResumeMinutes ?? 3));
+                    if (waitMins > 0) {
+                        rt.status = "cooldown";
+                        rt.activeAppIds = [];
+                        rt.resumeAt = Date.now() + waitMins * 60000;
+                        this.addLog("INFO", `${currentAcc.personaName || sid}: Juego cerrado. Esperando ${waitMins} min para reanudar...`);
+                    } else {
+                        const desired = this._getBatchForAccount(currentAcc);
+                        client.gamesPlayed(desired);
+                        rt.status = "farming";
+                        rt.activeAppIds = desired;
+                        rt.resumeAt = null;
+                        this.addLog("INFO", `${currentAcc.personaName || sid}: Reanudado.`);
+                    }
                 }
                 this._emitState();
             }
@@ -743,6 +772,10 @@ export class CloudFarmerManager extends EventEmitter {
                 activeAppIds: rt.activeAppIds,
                 sessionSeconds: rt.sessionSeconds,
                 playingRealApp: rt.playingRealApp,
+                resumeRemainingSeconds:
+                    rt.status === "cooldown" && rt.resumeAt
+                        ? Math.max(0, Math.ceil((rt.resumeAt - Date.now()) / 1000))
+                        : null,
             };
         });
 

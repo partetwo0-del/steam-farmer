@@ -144,8 +144,11 @@
           </div>
 
           <div class="panel-card">
-            <h3>Reglas inteligentes</h3>
+            <h3>Reglas inteligentes (Modo Adaptativo)</h3>
             <label class="check-row"><input id="schedAutoPause" type="checkbox"> Auto-pausar cuando abras un juego real en Steam</label>
+            <div class="inline-fields">
+              <label>Espera tras cerrar juego real (min): <input id="schedResumeMins" type="number" min="0" max="60" value="3"></label>
+            </div>
             <label class="check-row"><input id="schedAutoStart" type="checkbox"> Conectar cuentas automáticamente al iniciar el servidor</label>
           </div>
 

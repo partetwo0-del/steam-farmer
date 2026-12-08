@@ -9,6 +9,7 @@ const DEFAULT_SETTINGS = {
     globalTimerEnabled: false,
     globalTimerMinutes: 120,
     autoPauseOnRealGame: true,
+    adaptiveResumeMinutes: 3,
     autoStart: true,
 };
 
@@ -101,6 +102,7 @@ export class StateStore {
             globalTimerEnabled: Boolean(s.globalTimerEnabled),
             globalTimerMinutes: Math.max(5, Math.min(10080, Number(s.globalTimerMinutes || 120))),
             autoPauseOnRealGame: s.autoPauseOnRealGame !== false,
+            adaptiveResumeMinutes: Math.max(0, Math.min(60, Number(s.adaptiveResumeMinutes ?? 3))),
             autoStart: s.autoStart !== false,
         };
         this.totalSessions = Math.max(0, Number(raw.totalSessions || 0));

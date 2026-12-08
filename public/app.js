@@ -241,6 +241,9 @@ function renderMultiAccounts() {
     } else if (acc.status === "paused_real_game") {
       pillClass = "paused";
       statusText = `⏸ Auto-pausado (AppID ${acc.playingRealApp})`;
+    } else if (acc.status === "cooldown") {
+      pillClass = "paused";
+      statusText = `⏳ Reanudando en ${fmtDuration(acc.resumeRemainingSeconds || 0)}`;
     } else if (acc.status === "error") {
       pillClass = "error";
       statusText = `⚠ ${acc.errorMessage || "Error"}`;
@@ -295,7 +298,7 @@ function renderMultiAccounts() {
       api(`/api/accounts/${acc.steamid}/apply-profile`, "POST", { profileName: state.activeProfile }).catch((e) => alert(e.message));
     });
 
-    const active = ["farming", "connecting", "paused_real_game"].includes(acc.status);
+    const active = ["farming", "connecting", "paused_real_game", "cooldown"].includes(acc.status);
     const toggleBtn = document.createElement("button");
     toggleBtn.className = active ? "btn danger" : "btn success";
     toggleBtn.textContent = active ? "⏹ Detener" : "▶ Farmear";
@@ -431,6 +434,7 @@ function syncSchedulerInputs() {
   document.getElementById("schedTimerEnabled").checked = Boolean(s.globalTimerEnabled);
   document.getElementById("schedTimerMins").value = s.globalTimerMinutes || 120;
   document.getElementById("schedAutoPause").checked = s.autoPauseOnRealGame !== false;
+  document.getElementById("schedResumeMins").value = s.adaptiveResumeMinutes ?? 3;
   document.getElementById("schedAutoStart").checked = s.autoStart !== false;
 }
 
@@ -806,6 +810,7 @@ async function init() {
       globalTimerEnabled: document.getElementById("schedTimerEnabled").checked,
       globalTimerMinutes: Number(document.getElementById("schedTimerMins").value),
       autoPauseOnRealGame: document.getElementById("schedAutoPause").checked,
+      adaptiveResumeMinutes: Number(document.getElementById("schedResumeMins").value),
       autoStart: document.getElementById("schedAutoStart").checked,
     });
     const fb = document.getElementById("schedFeedback");
