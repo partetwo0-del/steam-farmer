@@ -741,6 +741,22 @@ export class CloudFarmerManager extends EventEmitter {
         return xmlGames;
     }
 
+    async refreshAllAccountsGames() {
+        const sids = Object.keys(this.store.accounts);
+        const results = await Promise.allSettled(sids.map((sid) => this.detectGames(sid)));
+        let refreshed = 0;
+        let totalGames = 0;
+        for (const r of results) {
+            if (r.status === "fulfilled") {
+                refreshed += 1;
+                totalGames += (r.value || []).length;
+            }
+        }
+        this.addLog("INFO", `Biblioteca y horas recargadas para ${refreshed} cuentas.`);
+        this._emitState();
+        return { ok: true, refreshed, totalGames };
+    }
+
     removeAccount(steamid) {
         const sid = String(steamid);
         this.stopAccount(sid, false);

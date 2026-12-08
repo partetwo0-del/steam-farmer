@@ -320,6 +320,10 @@ app.post("/api/accounts/stop-all", requireAuth, (_req, res) => {
     res.json({ ok: true });
 });
 
+app.post("/api/accounts/refresh-all-games", requireAuth, async (_req, res) => {
+    res.json(await farmer.refreshAllAccountsGames());
+});
+
 app.post("/api/accounts/:steamid/start", requireAuth, (req, res) => {
     const result = farmer.startAccount(req.params.steamid);
     if (!result.ok) return res.status(400).json(result);

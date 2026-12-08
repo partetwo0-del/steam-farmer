@@ -689,6 +689,19 @@ async function init() {
   document.getElementById("btnRegenQr").addEventListener("click", startQrFlow);
   document.getElementById("btnMultiStartAll").addEventListener("click", () => api("/api/accounts/start-all", "POST"));
   document.getElementById("btnMultiStopAll").addEventListener("click", () => api("/api/accounts/stop-all", "POST"));
+  document.getElementById("btnMultiRefreshAll").addEventListener("click", async () => {
+    const btn = document.getElementById("btnMultiRefreshAll");
+    btn.disabled = true;
+    btn.textContent = "⏳ Recargando...";
+    try {
+      await api("/api/accounts/refresh-all-games", "POST");
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🔄 Recargar horas";
+    }
+  });
 
   document.querySelectorAll(".tab").forEach((tab) => {
     tab.addEventListener("click", () => {
