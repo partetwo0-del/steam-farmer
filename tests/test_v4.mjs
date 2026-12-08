@@ -16,6 +16,11 @@ test("Phase 1: PWA assets exist and app.js has zero native dialogs", () => {
         assert.equal(fs.existsSync(path.join(WEB_ROOT, "public", file)), true, `Missing ${file}`);
     }
     const appJs = fs.readFileSync(path.join(WEB_ROOT, "public", "app.js"), "utf8");
+    const indexHtml = fs.readFileSync(path.join(WEB_ROOT, "public", "index.html"), "utf8");
+    const htmlIds = new Set([...indexHtml.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
+    for (const m of appJs.matchAll(/getElementById\("([^"]+)"\)/g)) {
+        assert.equal(htmlIds.has(m[1]), true, `Missing HTML id: ${m[1]}`);
+    }
     assert.equal(/\b(alert|confirm|prompt)\s*\(/.test(appJs), false);
 });
 

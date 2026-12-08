@@ -1259,7 +1259,6 @@ async function init() {
 }
 
 async function bootPanel(showLogout) {
-  document.getElementById("logoutCard").classList.toggle("hidden", !showLogout);
   document.getElementById("btnLogout").classList.toggle("hidden", !showLogout);
   document.getElementById("btnRevokeAll").classList.toggle("hidden", !showLogout);
   const [snap, pop] = await Promise.all([api("/api/state"), api("/api/catalog/popular")]);
