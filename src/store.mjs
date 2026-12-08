@@ -368,11 +368,37 @@ export class StateStore {
         return this.settings;
     }
 
-    importBase64(b64String) {
+    importBase64(b64String, merge = false) {
         const decoded = Buffer.from(String(b64String || "").trim(), "base64").toString("utf8");
         const raw = JSON.parse(decoded);
         if (!raw || typeof raw !== "object" || typeof raw.accounts !== "object") {
             throw new Error("Formato de respaldo inválido.");
+        }
+        if (merge) {
+            const incomingAccounts = this._normalizeAccounts(raw.accounts || {});
+            for (const [sid, acc] of Object.entries(incomingAccounts)) {
+                const prev = this.accounts[sid];
+                if (prev) {
+                    this.accounts[sid] = {
+                        ...prev,
+                        ...acc,
+                        refreshToken: acc.refreshToken || prev.refreshToken,
+                        games: acc.games.length ? acc.games : prev.games,
+                        detectedGames: acc.detectedGames.length ? acc.detectedGames : prev.detectedGames,
+                        totalFarmedSeconds: Math.max(prev.totalFarmedSeconds, acc.totalFarmedSeconds),
+                    };
+                } else {
+                    this.accounts[sid] = acc;
+                }
+            }
+            const incomingProfiles = this._normalizeProfiles(raw.profiles || {});
+            for (const [pname, prof] of Object.entries(incomingProfiles)) {
+                if (!this.profiles[pname]) {
+                    this.profiles[pname] = prof;
+                }
+            }
+            this.save();
+            return;
         }
         this._applyRaw(raw);
         this.save();

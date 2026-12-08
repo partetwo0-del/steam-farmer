@@ -385,6 +385,69 @@ export class CloudFarmerManager extends EventEmitter {
         }
     }
 
+    _decodeSteamJwtSub(token) {
+        try {
+            const parts = String(token || "").trim().split(".");
+            if (parts.length !== 3) return "";
+            const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+            const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+            const payload = JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
+            const sub = String(payload?.sub || "").trim();
+            return /^\d{17}$/.test(sub) ? sub : "";
+        } catch {
+            return "";
+        }
+    }
+
+    async importAccountFromTokenOrBundle(rawInput, autoStart = false) {
+        const trimmed = String(rawInput || "").trim();
+        if (!trimmed) {
+            return { ok: false, error: "Pega un código SF_ACC:... o un refreshToken JWT." };
+        }
+
+        if (trimmed.startsWith("SF_ACC:")) {
+            let data;
+            try {
+                const jsonText = Buffer.from(trimmed.slice(7).trim(), "base64").toString("utf8");
+                data = JSON.parse(jsonText);
+            } catch {
+                return { ok: false, error: "Código SF_ACC inválido o incompleto." };
+            }
+            const sid = String(data?.steamid || "").trim();
+            const token = String(data?.refreshToken || "").trim();
+            if (!/^\d{17}$/.test(sid) || !token) {
+                return { ok: false, error: "El código SF_ACC no contiene SteamID o token válido." };
+            }
+            const normalized = this.store._normalizeAccounts({ [sid]: data })[sid];
+            this.store.upsertAccount(sid, normalized);
+            this.addLog("OK", `Cuenta importada desde PC: ${normalized.personaName || sid}`);
+            this._emitState();
+            if (autoStart && normalized.games.length > 0) {
+                this.startAccount(sid);
+            }
+            return { ok: true, steamid: sid, personaName: normalized.personaName };
+        }
+
+        const steamid = this._decodeSteamJwtSub(trimmed);
+        if (!steamid) {
+            return { ok: false, error: "Token inválido. Debe ser un código SF_ACC:... o un JWT de Steam." };
+        }
+
+        this.store.upsertAccount(steamid, {
+            refreshToken: trimmed,
+            personaName: this.store.accounts[steamid]?.personaName || steamid,
+        });
+        this.addLog("OK", `Cuenta vinculada por token: ${steamid}`);
+        this._emitState();
+        await this.detectGames(steamid);
+
+        const acc = this.store.accounts[steamid];
+        if (autoStart && acc?.games?.length > 0) {
+            this.startAccount(steamid);
+        }
+        return { ok: true, steamid, personaName: acc?.personaName || steamid };
+    }
+
     startAccount(steamid) {
         const sid = String(steamid);
         const acc = this.store.accounts[sid];

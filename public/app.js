@@ -693,8 +693,29 @@ async function init() {
       const mode = tab.dataset.tab;
       document.getElementById("tabQr").classList.toggle("hidden", mode !== "qr");
       document.getElementById("tabCred").classList.toggle("hidden", mode !== "cred");
-      if (mode === "qr") startQrFlow();
+      document.getElementById("tabToken").classList.toggle("hidden", mode !== "token");
+      if (mode === "qr") {
+        startQrFlow();
+      } else if (state.reqId) {
+        api("/api/steam/cancel", "POST", { reqId: state.reqId }).catch(() => {});
+        state.reqId = null;
+      }
     });
+  });
+
+  document.getElementById("btnSubmitToken").addEventListener("click", async () => {
+    const status = document.getElementById("tokenStatus");
+    const input = document.getElementById("tokenInput").value.trim();
+    const autoStart = document.getElementById("tokenAutoStart").checked;
+    status.textContent = "Vinculando cuenta...";
+    try {
+      await api("/api/steam/token", "POST", { input, autoStart });
+      document.getElementById("tokenInput").value = "";
+      status.textContent = "";
+      closeModal("linkModal");
+    } catch (err) {
+      status.textContent = err.message;
+    }
   });
 
   document.getElementById("credForm").addEventListener("submit", async (e) => {
@@ -713,8 +734,8 @@ async function init() {
         const types = new Set((res.actions || []).map((a) => a.type));
         const needsCode = types.has("device_code") || types.has("email_code");
         document.getElementById("guardInfo").textContent = needsCode
-          ? "Introduce tu código de Steam Guard:"
-          : "Confirma el inicio de sesión en tu app móvil de Steam...";
+          ? "Introduce el código de 5 caracteres de tu Steam Guard móvil (evita el bloqueo por ubicación):"
+          : "Confirma el inicio de sesión en tu app móvil de Steam (si Steam lo bloquea por ubicación, usa 'Desde PC / Token'):";
         document.getElementById("guardInputRow").classList.toggle("hidden", !needsCode);
         guardBox.classList.remove("hidden");
         status.textContent = "";
@@ -818,7 +839,11 @@ async function init() {
   document.getElementById("btnOpenImport").addEventListener("click", () => openModal("importModal"));
   document.getElementById("btnConfirmImport").addEventListener("click", async () => {
     try {
-      const res = await api("/api/import/render-env", "POST", { value: document.getElementById("importTextarea").value });
+      const merge = document.getElementById("importMergeChk").checked;
+      const res = await api("/api/import/render-env", "POST", {
+        value: document.getElementById("importTextarea").value,
+        merge,
+      });
       closeModal("importModal");
       alert(`Importadas ${res.accounts} cuentas correctamente.`);
     } catch (err) {

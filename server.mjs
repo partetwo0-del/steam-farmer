@@ -302,6 +302,15 @@ app.post("/api/steam/cancel", requireAuth, (req, res) => {
     res.json({ ok: true });
 });
 
+app.post("/api/steam/token", requireAuth, async (req, res) => {
+    const result = await farmer.importAccountFromTokenOrBundle(
+        req.body?.input,
+        Boolean(req.body?.autoStart)
+    );
+    if (!result.ok) return res.status(400).json(result);
+    return res.json(result);
+});
+
 app.post("/api/accounts/start-all", requireAuth, (_req, res) => {
     res.json(farmer.startAll());
 });
@@ -356,8 +365,11 @@ app.get("/api/export/render-env", requireAuth, (_req, res) => {
 
 app.post("/api/import/render-env", requireAuth, (req, res) => {
     try {
-        farmer.stopAll();
-        store.importBase64(req.body?.value);
+        const merge = Boolean(req.body?.merge);
+        if (!merge) {
+            farmer.stopAll();
+        }
+        store.importBase64(req.body?.value, merge);
         farmer.addLog("OK", `Estado importado (${Object.keys(store.accounts).length} cuentas).`);
         farmer.emit("state", farmer.getPublicSnapshot());
         res.json({ ok: true, accounts: Object.keys(store.accounts).length });

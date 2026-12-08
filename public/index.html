@@ -241,12 +241,16 @@
       </div>
       <div class="tabs">
         <button class="tab active" data-tab="qr">📱 Código QR</button>
-        <button class="tab" data-tab="cred">🔑 Usuario y Contraseña</button>
+        <button class="tab" data-tab="cred">🔑 Usuario / Pass</button>
+        <button class="tab" data-tab="token">🔐 Desde PC / Token</button>
       </div>
       <div id="tabQr" class="tab-panel">
         <div class="qr-wrap">
           <img id="qrImage" alt="QR de Steam" class="qr-img hidden">
           <p id="qrStatus" class="status-msg">Generando código QR...</p>
+          <p class="muted xs" style="text-align:center;">
+            Nota: Steam puede bloquear el QR si detecta que Render está en otro país. Si pasa eso, usa la pestaña <strong>🔐 Desde PC / Token</strong>.
+          </p>
           <button id="btnRegenQr" class="btn secondary">🔄 Generar nuevo QR</button>
         </div>
       </div>
@@ -264,6 +268,18 @@
           </div>
         </div>
         <p id="credStatus" class="status-msg"></p>
+      </div>
+      <div id="tabToken" class="tab-panel hidden">
+        <div class="stack">
+          <p class="muted small">
+            En tu PC abre <strong>SteamFarmer.exe</strong> → <strong>Multi-Cuenta</strong>, vincula la cuenta ahí y pulsa
+            <strong>☁ Copiar para Web</strong>. Luego pega el código aquí (sin bloqueos por ubicación).
+          </p>
+          <textarea id="tokenInput" rows="4" placeholder="Pega aquí el código SF_ACC:... o un refreshToken JWT..."></textarea>
+          <label class="check-row"><input id="tokenAutoStart" type="checkbox" checked> Iniciar farmeo automáticamente si ya tiene juegos</label>
+          <button id="btnSubmitToken" class="btn success">🔐 Vincular cuenta</button>
+          <p id="tokenStatus" class="status-msg"></p>
+        </div>
       </div>
     </div>
   </div>
@@ -325,8 +341,9 @@
         <h3>Importar respaldo STEAM_STATE_B64</h3>
         <button class="btn ghost close-modal" data-close="importModal">✕</button>
       </div>
-      <p class="muted small">Pega aquí el contenido generado por <code>export_to_render.py</code> para cargar tus cuentas al instante.</p>
+      <p class="muted small">Pega aquí el contenido generado por <code>export_to_render.py</code> o desde el botón ☁ del <code>.exe</code>.</p>
       <textarea id="importTextarea" rows="5" placeholder="Pega el código base64 aquí..."></textarea>
+      <label class="check-row"><input id="importMergeChk" type="checkbox" checked> Combinar con cuentas existentes (no detener las activas)</label>
       <div class="modal-ftr">
         <button id="btnConfirmImport" class="btn success">Importar ahora</button>
         <button class="btn ghost close-modal" data-close="importModal">Cancelar</button>
