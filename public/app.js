@@ -25,7 +25,74 @@ const state = {
   editingSteamId: null,
   selectedGames: new Set(),
   eventSource: null,
+  passwordRequired: false,
 };
+
+function showToast(message, level = "info") {
+  const container = document.getElementById("toastContainer");
+  const el = document.createElement("div");
+  el.className = `toast ${level}`;
+  el.textContent = message;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.remove();
+  }, 3500);
+}
+
+function uiDialog({ title, message, showInput = false, defaultValue = "", inputType = "text", okText = "Aceptar", danger = false }) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById("dialogModal");
+    const inp = document.getElementById("dialogInput");
+    const okBtn = document.getElementById("dialogOkBtn");
+    const cancelBtn = document.getElementById("dialogCancelBtn");
+    const closeBtn = document.getElementById("dialogCloseBtn");
+
+    document.getElementById("dialogTitle").textContent = title;
+    document.getElementById("dialogMessage").textContent = message;
+    okBtn.textContent = okText;
+    okBtn.className = `btn ${danger ? "danger" : "primary"}`;
+
+    if (showInput) {
+      inp.classList.remove("hidden");
+      inp.type = inputType;
+      inp.value = defaultValue;
+    } else {
+      inp.classList.add("hidden");
+    }
+
+    modal.classList.remove("hidden");
+    if (showInput) inp.focus();
+
+    const cleanup = (val) => {
+      modal.classList.add("hidden");
+      okBtn.removeEventListener("click", onOk);
+      cancelBtn.removeEventListener("click", onCancel);
+      closeBtn.removeEventListener("click", onCancel);
+      inp.removeEventListener("keydown", onKey);
+      resolve(val);
+    };
+
+    const onOk = () => cleanup(showInput ? inp.value : true);
+    const onCancel = () => cleanup(showInput ? null : false);
+    const onKey = (e) => {
+      if (e.key === "Enter") onOk();
+      if (e.key === "Escape") onCancel();
+    };
+
+    okBtn.addEventListener("click", onOk);
+    cancelBtn.addEventListener("click", onCancel);
+    closeBtn.addEventListener("click", onCancel);
+    inp.addEventListener("keydown", onKey);
+  });
+}
+
+function uiConfirm(title, message, danger = false) {
+  return uiDialog({ title, message, okText: "Confirmar", danger });
+}
+
+function uiPrompt(title, message, defaultValue = "", inputType = "text") {
+  return uiDialog({ title, message, showInput: true, defaultValue, inputType });
+}
 
 function fmtDuration(sec) {
   const s = Math.max(0, Number(sec || 0));
@@ -148,6 +215,9 @@ function renderCurrentView() {
     case "stats":
       renderStats();
       break;
+    case "settings":
+      renderSettingsMeta();
+      break;
     default:
       break;
   }
@@ -177,7 +247,7 @@ function renderDashboard() {
     chk.type = "checkbox";
     chk.checked = Boolean(g.enabled);
     chk.addEventListener("change", () => {
-      api("/api/profiles/games/toggle", "POST", { appid: g.appid, enabled: chk.checked }).catch((e) => alert(e.message));
+      api("/api/profiles/games/toggle", "POST", { appid: g.appid, enabled: chk.checked }).catch((e) => showToast(e.message, "error"));
     });
 
     const img = document.createElement("img");
@@ -189,10 +259,24 @@ function renderDashboard() {
     const main = document.createElement("div");
     main.className = "card-main";
     const targetTxt = g.targetHours > 0 ? `Meta: ${g.targetHours}h` : "Sin límite";
-    main.innerHTML = `
-      <div class="card-title">${g.name}</div>
-      <div class="muted small">AppID: ${g.appid} • ${fmtHours(g.totalFarmedSeconds)} • ${targetTxt}</div>
-    `;
+    const titleEl = document.createElement("div");
+    titleEl.className = "card-title";
+    titleEl.textContent = g.name;
+    const subEl = document.createElement("div");
+    subEl.className = "muted small";
+    subEl.textContent = `AppID: ${g.appid} • ${fmtHours(g.totalFarmedSeconds)} • ${targetTxt}`;
+    main.append(titleEl, subEl);
+
+    if (g.targetHours > 0) {
+      const pct = Math.min(100, Math.round(((g.totalFarmedSeconds / 3600) / g.targetHours) * 100));
+      const track = document.createElement("div");
+      track.className = "progress-track";
+      const fill = document.createElement("div");
+      fill.className = "progress-fill";
+      fill.style.width = `${pct}%`;
+      track.appendChild(fill);
+      main.appendChild(track);
+    }
 
     const actions = document.createElement("div");
     actions.className = "card-actions";
@@ -200,17 +284,19 @@ function renderDashboard() {
     const targetBtn = document.createElement("button");
     targetBtn.className = "btn secondary small-btn";
     targetBtn.textContent = "🎯 Meta";
-    targetBtn.addEventListener("click", () => {
-      const val = prompt("Horas objetivo (0 = sin límite):", String(g.targetHours || 0));
+    targetBtn.addEventListener("click", async () => {
+      const val = await uiPrompt("Meta de horas", "Horas objetivo (0 = sin límite):", String(g.targetHours || 0), "number");
       if (val === null) return;
-      api("/api/profiles/games/target", "POST", { appid: g.appid, targetHours: Number(val) }).catch((e) => alert(e.message));
+      api("/api/profiles/games/target", "POST", { appid: g.appid, targetHours: Number(val) })
+        .then(() => showToast("Meta actualizada", "ok"))
+        .catch((e) => showToast(e.message, "error"));
     });
 
     const delBtn = document.createElement("button");
     delBtn.className = "btn ghost small-btn";
     delBtn.textContent = "✕";
     delBtn.addEventListener("click", () => {
-      api(`/api/profiles/games/${g.appid}`, "DELETE").catch((e) => alert(e.message));
+      api(`/api/profiles/games/${g.appid}`, "DELETE").catch((e) => showToast(e.message, "error"));
     });
 
     actions.append(targetBtn, delBtn);
@@ -244,20 +330,74 @@ function renderMultiAccounts() {
     } else if (acc.status === "cooldown") {
       pillClass = "paused";
       statusText = `⏳ Reanudando en ${fmtDuration(acc.resumeRemainingSeconds || 0)}`;
+    } else if (acc.status === "scheduled_pause") {
+      pillClass = "paused";
+      statusText = "🌙 Pausado por horario";
+    } else if (acc.status === "reconnecting") {
+      pillClass = "paused";
+      statusText = `🔄 Reconectando en ${fmtDuration(acc.reconnectRemainingSeconds || 0)}`;
     } else if (acc.status === "error") {
       pillClass = "error";
       statusText = `⚠ ${acc.errorMessage || "Error"}`;
     }
 
+    const displayName = acc.alias || acc.personaName || acc.accountName || acc.steamid;
     const top = document.createElement("div");
     top.className = "card-top";
-    top.innerHTML = `
-      <div>
-        <div class="card-title">${acc.personaName || acc.accountName || acc.steamid}</div>
-        <div class="muted small">Usuario: ${acc.accountName || "-"} • ${acc.steamid} • Acumulado: ${fmtHours(acc.totalFarmedSeconds)}</div>
-      </div>
-      <span class="pill ${pillClass}">${statusText}</span>
-    `;
+
+    const ident = document.createElement("div");
+    ident.className = "acc-ident";
+    if (acc.avatarUrl) {
+      const av = document.createElement("img");
+      av.className = "acc-avatar";
+      av.src = acc.avatarUrl;
+      av.alt = displayName;
+      av.loading = "lazy";
+      ident.appendChild(av);
+    } else {
+      const fb = document.createElement("div");
+      fb.className = "acc-avatar-fallback";
+      fb.textContent = displayName.slice(0, 2).toUpperCase();
+      ident.appendChild(fb);
+    }
+
+    const titleWrap = document.createElement("div");
+    const titleEl = document.createElement("div");
+    titleEl.className = "card-title";
+    titleEl.textContent = `${acc.pinned ? "📌 " : ""}${displayName}`;
+    const subEl = document.createElement("div");
+    subEl.className = "muted small";
+    subEl.textContent = `${acc.accountName || "-"} • ${acc.steamid} • ${fmtHours(acc.totalFarmedSeconds)}${acc.customTitle ? ` • Título: "${acc.customTitle}"` : ""}`;
+    titleWrap.append(titleEl, subEl);
+    ident.appendChild(titleWrap);
+
+    const pill = document.createElement("span");
+    pill.className = `pill ${pillClass}`;
+    pill.textContent = statusText;
+    top.append(ident, pill);
+
+    card.appendChild(top);
+
+    const previewIds = (acc.activeAppIds.length ? acc.activeAppIds : acc.games) || [];
+    if (previewIds.length > 0) {
+      const strip = document.createElement("div");
+      strip.className = "mini-strip";
+      for (const aid of previewIds.slice(0, 6)) {
+        const thumb = document.createElement("img");
+        thumb.className = "mini-thumb";
+        thumb.src = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${aid}/header.jpg`;
+        thumb.alt = String(aid);
+        thumb.loading = "lazy";
+        strip.appendChild(thumb);
+      }
+      if (previewIds.length > 6) {
+        const more = document.createElement("span");
+        more.className = "mini-more";
+        more.textContent = `+${previewIds.length - 6}`;
+        strip.appendChild(more);
+      }
+      card.appendChild(strip);
+    }
 
     const opts = document.createElement("div");
     opts.className = "card-opts";
@@ -269,7 +409,7 @@ function renderMultiAccounts() {
     `;
     visSel.value = acc.personaState || "online";
     visSel.addEventListener("change", () => {
-      api(`/api/accounts/${acc.steamid}/options`, "POST", { personaState: visSel.value }).catch((e) => alert(e.message));
+      api(`/api/accounts/${acc.steamid}/options`, "POST", { personaState: visSel.value }).catch((e) => showToast(e.message, "error"));
     });
 
     const apLbl = document.createElement("label");
@@ -278,9 +418,9 @@ function renderMultiAccounts() {
     apChk.type = "checkbox";
     apChk.checked = Boolean(acc.autoPause);
     apChk.addEventListener("change", () => {
-      api(`/api/accounts/${acc.steamid}/options`, "POST", { autoPause: apChk.checked }).catch((e) => alert(e.message));
+      api(`/api/accounts/${acc.steamid}/options`, "POST", { autoPause: apChk.checked }).catch((e) => showToast(e.message, "error"));
     });
-    apLbl.append(apChk, "Auto-pausar si juego en Steam");
+    apLbl.append(apChk, "Auto-pausa");
     opts.append("Estado:", visSel, apLbl);
 
     const actions = document.createElement("div");
@@ -291,31 +431,53 @@ function renderMultiAccounts() {
     gamesBtn.textContent = `🎮 Juegos (${acc.games.length}/32)`;
     gamesBtn.addEventListener("click", () => openGamesModal(acc.steamid));
 
-    const applyProfBtn = document.createElement("button");
-    applyProfBtn.className = "btn secondary";
-    applyProfBtn.textContent = `📋 Usar "${state.activeProfile}"`;
-    applyProfBtn.addEventListener("click", () => {
-      api(`/api/accounts/${acc.steamid}/apply-profile`, "POST", { profileName: state.activeProfile }).catch((e) => alert(e.message));
+    const pinBtn = document.createElement("button");
+    pinBtn.className = "btn secondary small-btn";
+    pinBtn.textContent = acc.pinned ? "📌 Fijada" : "📌";
+    pinBtn.addEventListener("click", () => {
+      api(`/api/accounts/${acc.steamid}/options`, "POST", { pinned: !acc.pinned }).catch((e) => showToast(e.message, "error"));
     });
 
-    const active = ["farming", "connecting", "paused_real_game", "cooldown"].includes(acc.status);
+    const editBtn = document.createElement("button");
+    editBtn.className = "btn secondary small-btn";
+    editBtn.textContent = "✏️ Alias";
+    editBtn.addEventListener("click", async () => {
+      const nextAlias = await uiPrompt("Alias de cuenta", "Nombre personalizado para esta tarjeta:", acc.alias || "");
+      if (nextAlias === null) return;
+      const nextTitle = await uiPrompt("Título personalizado (opcional)", "Texto personalizado en Steam (ej. Farmeando Cromos) o vacío:", acc.customTitle || "");
+      if (nextTitle === null) return;
+      api(`/api/accounts/${acc.steamid}/options`, "POST", { alias: nextAlias, customTitle: nextTitle })
+        .then(() => showToast("Cuenta actualizada", "ok"))
+        .catch((e) => showToast(e.message, "error"));
+    });
+
+    const applyProfBtn = document.createElement("button");
+    applyProfBtn.className = "btn secondary small-btn";
+    applyProfBtn.textContent = `📋 "${state.activeProfile}"`;
+    applyProfBtn.addEventListener("click", () => {
+      api(`/api/accounts/${acc.steamid}/apply-profile`, "POST", { profileName: state.activeProfile })
+        .then((r) => showToast(`Aplicados ${r.count} juegos a ${displayName}`, "ok"))
+        .catch((e) => showToast(e.message, "error"));
+    });
+
+    const active = ["farming", "connecting", "paused_real_game", "cooldown", "scheduled_pause", "reconnecting"].includes(acc.status);
     const toggleBtn = document.createElement("button");
     toggleBtn.className = active ? "btn danger" : "btn success";
     toggleBtn.textContent = active ? "⏹ Detener" : "▶ Farmear";
     toggleBtn.addEventListener("click", () => {
-      api(`/api/accounts/${acc.steamid}/${active ? "stop" : "start"}`, "POST").catch((e) => alert(e.message));
+      api(`/api/accounts/${acc.steamid}/${active ? "stop" : "start"}`, "POST").catch((e) => showToast(e.message, "error"));
     });
 
     const delBtn = document.createElement("button");
-    delBtn.className = "btn ghost";
+    delBtn.className = "btn ghost small-btn";
     delBtn.textContent = "✕";
-    delBtn.addEventListener("click", () => {
-      if (!confirm(`¿Quitar la cuenta ${acc.personaName || acc.steamid}?`)) return;
-      api(`/api/accounts/${acc.steamid}`, "DELETE").catch((e) => alert(e.message));
+    delBtn.addEventListener("click", async () => {
+      const ok = await uiConfirm("Quitar cuenta", `¿Eliminar "${displayName}" de SteamFarmer?`, true);
+      if (ok) api(`/api/accounts/${acc.steamid}`, "DELETE").catch((e) => showToast(e.message, "error"));
     });
 
-    actions.append(gamesBtn, applyProfBtn, toggleBtn, delBtn);
-    card.append(top, opts, actions);
+    actions.append(gamesBtn, pinBtn, editBtn, applyProfBtn, toggleBtn, delBtn);
+    card.append(opts, actions);
     list.appendChild(card);
   }
 }
@@ -326,7 +488,7 @@ function renderLibrary() {
   const activeIds = new Set((state.profiles[state.activeProfile]?.games || []).map((g) => g.appid));
   const query = document.getElementById("libQueryInput").value.trim().toLowerCase();
 
-  let items = state.libTab === "search"
+  const items = state.libTab === "search"
     ? state.libResults
     : state.popularCatalog.filter((g) => !query || g.name.toLowerCase().includes(query) || String(g.appid).includes(query));
 
@@ -338,12 +500,15 @@ function renderLibrary() {
   for (const item of items) {
     const row = document.createElement("div");
     row.className = "game-row";
-    row.innerHTML = `
-      <div>
-        <strong>${item.name}</strong>
-        <div class="muted xs">AppID: ${item.appid} ${item.priceText ? `• ${item.priceText}` : ""}</div>
-      </div>
-    `;
+    const info = document.createElement("div");
+    const nameEl = document.createElement("strong");
+    nameEl.textContent = item.name;
+    const subEl = document.createElement("div");
+    subEl.className = "muted xs";
+    subEl.textContent = `AppID: ${item.appid}${item.priceText ? ` • ${item.priceText}` : ""}`;
+    info.append(nameEl, subEl);
+    row.appendChild(info);
+
     if (activeIds.has(item.appid)) {
       const ok = document.createElement("span");
       ok.className = "ok-txt";
@@ -354,7 +519,9 @@ function renderLibrary() {
       btn.className = "btn primary small-btn";
       btn.textContent = "+ Agregar";
       btn.addEventListener("click", () => {
-        api("/api/profiles/games/add", "POST", { appid: item.appid, name: item.name }).catch((e) => alert(e.message));
+        api("/api/profiles/games/add", "POST", { appid: item.appid, name: item.name })
+          .then(() => showToast(`${item.name} agregado al perfil`, "ok"))
+          .catch((e) => showToast(e.message, "error"));
       });
       row.appendChild(btn);
     }
@@ -373,12 +540,16 @@ function renderProfiles() {
 
     const card = document.createElement("div");
     card.className = `profile-card ${isActive ? "active" : ""}`;
-    card.innerHTML = `
-      <div class="card-main">
-        <div class="card-title">${name} ${isActive ? '<span class="ok-txt">★ ACTIVO</span>' : ""}</div>
-        <div class="muted small">${prof.games.length} juegos (${enabledCnt} activos)</div>
-      </div>
-    `;
+    const main = document.createElement("div");
+    main.className = "card-main";
+    const title = document.createElement("div");
+    title.className = "card-title";
+    title.textContent = isActive ? `${name} ★ ACTIVO` : name;
+    const sub = document.createElement("div");
+    sub.className = "muted small";
+    sub.textContent = `${prof.games.length} juegos (${enabledCnt} activos)`;
+    main.append(title, sub);
+    card.appendChild(main);
 
     const actions = document.createElement("div");
     actions.className = "card-actions";
@@ -393,17 +564,17 @@ function renderProfiles() {
     const dupBtn = document.createElement("button");
     dupBtn.className = "btn secondary small-btn";
     dupBtn.textContent = "Duplicar";
-    dupBtn.addEventListener("click", () => {
-      const newName = prompt(`Nombre para la copia de "${name}":`);
-      if (newName) api("/api/profiles/duplicate", "POST", { sourceName: name, newName }).catch((e) => alert(e.message));
+    dupBtn.addEventListener("click", async () => {
+      const newName = await uiPrompt("Duplicar perfil", `Nombre para la copia de "${name}":`);
+      if (newName) api("/api/profiles/duplicate", "POST", { sourceName: name, newName }).catch((e) => showToast(e.message, "error"));
     });
 
     const renBtn = document.createElement("button");
     renBtn.className = "btn secondary small-btn";
     renBtn.textContent = "Renombrar";
-    renBtn.addEventListener("click", () => {
-      const newName = prompt("Nuevo nombre:", name);
-      if (newName) api("/api/profiles/rename", "POST", { oldName: name, newName }).catch((e) => alert(e.message));
+    renBtn.addEventListener("click", async () => {
+      const newName = await uiPrompt("Renombrar perfil", "Nuevo nombre:", name);
+      if (newName) api("/api/profiles/rename", "POST", { oldName: name, newName }).catch((e) => showToast(e.message, "error"));
     });
 
     actions.append(dupBtn, renBtn);
@@ -411,9 +582,9 @@ function renderProfiles() {
       const delBtn = document.createElement("button");
       delBtn.className = "btn ghost small-btn danger-txt";
       delBtn.textContent = "Eliminar";
-      delBtn.addEventListener("click", () => {
-        if (confirm(`¿Eliminar el perfil "${name}"?`)) {
-          api(`/api/profiles/${encodeURIComponent(name)}`, "DELETE").catch((e) => alert(e.message));
+      delBtn.addEventListener("click", async () => {
+        if (await uiConfirm("Eliminar perfil", `¿Eliminar el perfil "${name}"?`, true)) {
+          api(`/api/profiles/${encodeURIComponent(name)}`, "DELETE").catch((e) => showToast(e.message, "error"));
         }
       });
       actions.appendChild(delBtn);
@@ -431,6 +602,11 @@ function syncSchedulerInputs() {
   });
   document.getElementById("schedBatch").value = s.rotationBatchSize || 1;
   document.getElementById("schedInterval").value = s.rotationIntervalMinutes || 30;
+  document.getElementById("schedScheduleEnabled").checked = Boolean(s.scheduleEnabled);
+  document.getElementById("schedStartHour").value = s.scheduleStartHour ?? 0;
+  document.getElementById("schedEndHour").value = s.scheduleEndHour ?? 23;
+  document.getElementById("schedTzOffset").value = s.scheduleTimezoneOffset ?? -5;
+  document.getElementById("schedNightInvisible").checked = Boolean(s.nightInvisibleEnabled);
   document.getElementById("schedTimerEnabled").checked = Boolean(s.globalTimerEnabled);
   document.getElementById("schedTimerMins").value = s.globalTimerMinutes || 120;
   document.getElementById("schedAutoPause").checked = s.autoPauseOnRealGame !== false;
@@ -454,7 +630,12 @@ function renderStats() {
     state.topGames.forEach((g, idx) => {
       const row = document.createElement("div");
       row.className = "row";
-      row.innerHTML = `<span>${idx + 1}. ${g.name} (${g.appid})</span><strong class="ok-txt ml-auto">${fmtHours(g.totalSeconds)}</strong>`;
+      const left = document.createElement("span");
+      left.textContent = `${idx + 1}. ${g.name} (${g.appid})`;
+      const right = document.createElement("strong");
+      right.className = "ok-txt ml-auto";
+      right.textContent = fmtHours(g.totalSeconds);
+      row.append(left, right);
       topBox.appendChild(row);
     });
   }
@@ -470,9 +651,42 @@ function renderStats() {
   box.scrollTop = box.scrollHeight;
 }
 
-function openModal(id) {
-  document.getElementById(id).classList.remove("hidden");
+function renderSettingsMeta() {
+  const s = state.settings;
+  document.getElementById("masterKeyBadge").textContent = s.hasMasterKey
+    ? "🔒 Cifrado AES-256-GCM activo (STATE_MASTER_KEY configurada)"
+    : "ℹ Modo Base64 estándar (opcional: define STATE_MASTER_KEY en Render para cifrar con AES-256-GCM)";
+  document.getElementById("setTelegramChatId").value = s.telegramChatId || "";
+  document.getElementById("setNotifyError").checked = s.notifyOnError !== false;
+  document.getElementById("setNotifyPause").checked = s.notifyOnPauseResume !== false;
+  document.getElementById("setNotifySummary").checked = s.notifyOnSummary !== false;
+  document.getElementById("setGistId").value = s.githubGistId || "";
+  document.getElementById("setRenderServiceId").value = s.renderServiceId || "";
+  document.getElementById("cloudSyncStatus").textContent = s.lastSyncAt
+    ? `✓ Última sincronización: ${s.lastSyncAt}`
+    : `Estado: ${s.hasGistSync || s.hasRenderSync ? "Configurado" : "Sin configurar"}`;
+  loadAudit();
 }
+
+async function loadAudit() {
+  try {
+    const data = await api("/api/security/audit");
+    const box = document.getElementById("auditList");
+    box.innerHTML = "";
+    if (!data.events?.length) {
+      box.innerHTML = `<div class="muted xs">Sin eventos de acceso registrados todavía.</div>`;
+      return;
+    }
+    for (const ev of data.events) {
+      const line = document.createElement("div");
+      line.className = ev.ok ? "log-OK" : "log-ERROR";
+      line.textContent = `[${ev.timestamp}] ${ev.action} (${ev.ip})`;
+      box.appendChild(line);
+    }
+  } catch {}
+}
+
+function openModal(id) { document.getElementById(id).classList.remove("hidden"); }
 
 function closeModal(id) {
   document.getElementById(id).classList.add("hidden");
@@ -515,7 +729,7 @@ function openGamesModal(steamid) {
   if (!acc) return;
   state.editingSteamId = steamid;
   state.selectedGames = new Set(acc.games || []);
-  document.getElementById("gamesModalTitle").textContent = `Juegos de ${acc.personaName || steamid}`;
+  document.getElementById("gamesModalTitle").textContent = `Juegos de ${acc.alias || acc.personaName || steamid}`;
   document.getElementById("gamesFilter").value = "";
   renderGamesList();
   openModal("gamesModal");
@@ -534,9 +748,7 @@ function renderGamesList() {
     byId.set(aid, { ...g, appid: aid, name });
   }
   for (const aid of state.selectedGames) {
-    if (!byId.has(aid)) {
-      byId.set(aid, { appid: aid, name: popMap.get(aid) || `Juego ${aid}`, playtimeMinutes: 0, source: "Manual" });
-    }
+    if (!byId.has(aid)) byId.set(aid, { appid: aid, name: popMap.get(aid) || `Juego ${aid}`, playtimeMinutes: 0, source: "Manual" });
   }
 
   const filter = document.getElementById("gamesFilter").value.trim().toLowerCase();
@@ -567,7 +779,7 @@ function renderGamesList() {
       if (chk.checked) {
         if (state.selectedGames.size >= 32) {
           chk.checked = false;
-          alert("Máximo 32 juegos por cuenta.");
+          showToast("Máximo 32 juegos por cuenta.", "warn");
           return;
         }
         state.selectedGames.add(g.appid);
@@ -578,7 +790,12 @@ function renderGamesList() {
     });
     const hrs = ((g.playtimeMinutes || 0) / 60).toFixed(1);
     const info = document.createElement("div");
-    info.innerHTML = `<strong>${g.name}</strong><div class="muted xs">AppID: ${g.appid} • ${hrs}h • ${g.source || ""}</div>`;
+    const nameEl = document.createElement("strong");
+    nameEl.textContent = g.name;
+    const subEl = document.createElement("div");
+    subEl.className = "muted xs";
+    subEl.textContent = `AppID: ${g.appid} • ${hrs}h • ${g.source || ""}`;
+    info.append(nameEl, subEl);
     left.append(chk, info);
     row.appendChild(left);
     list.appendChild(row);
@@ -614,32 +831,39 @@ function connectEvents() {
     } else if (data.event === "auth_success") {
       state.reqId = null;
       closeModal("linkModal");
+      showToast("Cuenta vinculada correctamente", "ok");
     }
   });
 }
 
 async function init() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+
   document.getElementById("btnMenuToggle").addEventListener("click", openMobileDrawer);
   document.getElementById("sidebarBackdrop").addEventListener("click", closeMobileDrawer);
   document.querySelectorAll(".nav-btn").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
   document.querySelectorAll(".close-modal").forEach((b) => b.addEventListener("click", () => closeModal(b.dataset.close)));
 
   document.getElementById("sideProfileSelect").addEventListener("change", (e) => {
-    api("/api/profiles/active", "POST", { name: e.target.value }).catch((err) => alert(err.message));
+    api("/api/profiles/active", "POST", { name: e.target.value }).catch((err) => showToast(err.message, "error"));
   });
 
   document.getElementById("btnGlobalToggle").addEventListener("click", () => {
     const endpoint = state.summary.farmingAccounts > 0 ? "/api/accounts/stop-all" : "/api/accounts/start-all";
     api(endpoint, "POST").then((r) => {
-      if (r.errors?.length) alert(r.errors.join("\n"));
-    }).catch((err) => alert(err.message));
+      if (r.errors?.length) showToast(r.errors[0], "warn");
+    }).catch((err) => showToast(err.message, "error"));
   });
 
   document.getElementById("dashFilterInput").addEventListener("input", renderDashboard);
   document.getElementById("btnDashEnableAll").addEventListener("click", () => api("/api/profiles/games/toggle-all", "POST", { enabled: true }));
   document.getElementById("btnDashDisableAll").addEventListener("click", () => api("/api/profiles/games/toggle-all", "POST", { enabled: false }));
-  document.getElementById("btnDashClear").addEventListener("click", () => {
-    if (confirm("¿Vaciar todos los juegos del perfil activo?")) api("/api/profiles/games/clear", "POST");
+  document.getElementById("btnDashClear").addEventListener("click", async () => {
+    if (await uiConfirm("Vaciar perfil", "¿Eliminar todos los juegos del perfil activo?", true)) {
+      api("/api/profiles/games/clear", "POST");
+    }
   });
 
   const handleDashAdd = async () => {
@@ -649,11 +873,13 @@ async function init() {
     if (parsed.kind === "appid") {
       await api("/api/profiles/games/add", "POST", { appid: parsed.value });
       inp.value = "";
+      showToast("Juego agregado al perfil", "ok");
     } else if (parsed.kind === "batch") {
       for (const aid of parsed.value) {
         await api("/api/profiles/games/add", "POST", { appid: aid }).catch(() => {});
       }
       inp.value = "";
+      showToast("Lote importado al perfil", "ok");
     } else {
       const res = await api(`/api/store/search?q=${encodeURIComponent(parsed.value)}`);
       const picker = document.getElementById("searchPickerList");
@@ -662,7 +888,13 @@ async function init() {
       for (const item of res.results || []) {
         const row = document.createElement("div");
         row.className = "game-row";
-        row.innerHTML = `<div><strong>${item.name}</strong><div class="muted xs">AppID: ${item.appid} • ${item.priceText}</div></div>`;
+        const info = document.createElement("div");
+        const n = document.createElement("strong");
+        n.textContent = item.name;
+        const s = document.createElement("div");
+        s.className = "muted xs";
+        s.textContent = `AppID: ${item.appid} • ${item.priceText}`;
+        info.append(n, s);
         const btn = document.createElement("button");
         btn.className = "btn primary small-btn";
         btn.textContent = "+ Agregar";
@@ -670,16 +902,17 @@ async function init() {
           await api("/api/profiles/games/add", "POST", { appid: item.appid, name: item.name });
           inp.value = "";
           closeModal("searchPickerModal");
+          showToast(`${item.name} agregado`, "ok");
         });
-        row.appendChild(btn);
+        row.append(info, btn);
         picker.appendChild(row);
       }
       openModal("searchPickerModal");
     }
   };
-  document.getElementById("btnDashAdd").addEventListener("click", () => handleDashAdd().catch((e) => alert(e.message)));
+  document.getElementById("btnDashAdd").addEventListener("click", () => handleDashAdd().catch((e) => showToast(e.message, "error")));
   document.getElementById("dashAddInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") handleDashAdd().catch((err) => alert(err.message));
+    if (e.key === "Enter") handleDashAdd().catch((err) => showToast(err.message, "error"));
   });
 
   document.getElementById("btnOpenLink").addEventListener("click", () => {
@@ -687,19 +920,35 @@ async function init() {
     startQrFlow();
   });
   document.getElementById("btnRegenQr").addEventListener("click", startQrFlow);
-  document.getElementById("btnMultiStartAll").addEventListener("click", () => api("/api/accounts/start-all", "POST"));
-  document.getElementById("btnMultiStopAll").addEventListener("click", () => api("/api/accounts/stop-all", "POST"));
+  document.getElementById("btnMultiStartAll").addEventListener("click", () => {
+    api("/api/accounts/start-all", "POST").then((r) => {
+      if (r.errors?.length) showToast(r.errors[0], "warn");
+      else showToast(`Conectando ${r.started} cuentas`, "ok");
+    });
+  });
+  document.getElementById("btnMultiStopAll").addEventListener("click", () => {
+    api("/api/accounts/stop-all", "POST").then(() => showToast("Cuentas detenidas", "info"));
+  });
   document.getElementById("btnMultiRefreshAll").addEventListener("click", async () => {
     const btn = document.getElementById("btnMultiRefreshAll");
     btn.disabled = true;
     btn.textContent = "⏳ Recargando...";
     try {
-      await api("/api/accounts/refresh-all-games", "POST");
+      const r = await api("/api/accounts/refresh-all-games", "POST");
+      showToast(`Horas recargadas (${r.refreshed} cuentas)`, "ok");
     } catch (err) {
-      alert(err.message);
+      showToast(err.message, "error");
     } finally {
       btn.disabled = false;
       btn.textContent = "🔄 Recargar horas";
+    }
+  });
+  document.getElementById("btnMultiCards").addEventListener("click", async () => {
+    try {
+      const r = await api("/api/accounts/prioritize-cards", "POST");
+      showToast(`Cromos priorizados en ${r.updatedAccounts} cuentas`, "ok");
+    } catch (err) {
+      showToast(err.message, "error");
     }
   });
 
@@ -730,6 +979,7 @@ async function init() {
       document.getElementById("tokenInput").value = "";
       status.textContent = "";
       closeModal("linkModal");
+      showToast("Cuenta vinculada desde PC", "ok");
     } catch (err) {
       status.textContent = err.message;
     }
@@ -751,8 +1001,8 @@ async function init() {
         const types = new Set((res.actions || []).map((a) => a.type));
         const needsCode = types.has("device_code") || types.has("email_code");
         document.getElementById("guardInfo").textContent = needsCode
-          ? "Introduce el código de 5 caracteres de tu Steam Guard móvil (evita el bloqueo por ubicación):"
-          : "Confirma el inicio de sesión en tu app móvil de Steam (si Steam lo bloquea por ubicación, usa 'Desde PC / Token'):";
+          ? "Introduce el código de 5 caracteres de tu Steam Guard móvil:"
+          : "Confirma el inicio de sesión en tu app móvil (si Steam lo bloquea por ubicación, usa 'Desde PC / Token'):";
         document.getElementById("guardInputRow").classList.toggle("hidden", !needsCode);
         guardBox.classList.remove("hidden");
         status.textContent = "";
@@ -793,9 +1043,9 @@ async function init() {
     if (state.libTab === "popular") renderLibrary();
   });
 
-  document.getElementById("btnProfNew").addEventListener("click", () => {
-    const name = prompt("Nombre del nuevo perfil:");
-    if (name) api("/api/profiles/create", "POST", { name }).catch((e) => alert(e.message));
+  document.getElementById("btnProfNew").addEventListener("click", async () => {
+    const name = await uiPrompt("Nuevo perfil", "Nombre del nuevo perfil:");
+    if (name) api("/api/profiles/create", "POST", { name }).catch((e) => showToast(e.message, "error"));
   });
   document.getElementById("btnProfExportTxt").addEventListener("click", () => {
     const games = state.profiles[state.activeProfile]?.games || [];
@@ -820,15 +1070,18 @@ async function init() {
       farmingMode: mode,
       rotationBatchSize: Number(document.getElementById("schedBatch").value),
       rotationIntervalMinutes: Number(document.getElementById("schedInterval").value),
+      scheduleEnabled: document.getElementById("schedScheduleEnabled").checked,
+      scheduleStartHour: Number(document.getElementById("schedStartHour").value),
+      scheduleEndHour: Number(document.getElementById("schedEndHour").value),
+      scheduleTimezoneOffset: Number(document.getElementById("schedTzOffset").value),
+      nightInvisibleEnabled: document.getElementById("schedNightInvisible").checked,
       globalTimerEnabled: document.getElementById("schedTimerEnabled").checked,
       globalTimerMinutes: Number(document.getElementById("schedTimerMins").value),
       autoPauseOnRealGame: document.getElementById("schedAutoPause").checked,
       adaptiveResumeMinutes: Number(document.getElementById("schedResumeMins").value),
       autoStart: document.getElementById("schedAutoStart").checked,
     });
-    const fb = document.getElementById("schedFeedback");
-    fb.textContent = "✓ Configuración guardada";
-    setTimeout(() => (fb.textContent = ""), 2500);
+    showToast("Configuración guardada", "ok");
   });
 
   document.getElementById("btnClearLogs").addEventListener("click", () => api("/api/logs/clear", "POST"));
@@ -842,17 +1095,28 @@ async function init() {
   });
 
   document.getElementById("btnApplyTheme").addEventListener("click", () => {
-    api("/api/settings", "POST", { theme: document.getElementById("setThemeSelect").value });
+    api("/api/settings", "POST", { theme: document.getElementById("setThemeSelect").value })
+      .then(() => showToast("Tema aplicado", "ok"));
   });
 
   document.getElementById("btnExportEnv").addEventListener("click", async () => {
-    const res = await api("/api/export/render-env");
-    document.getElementById("exportTextarea").value = res.value || "";
-    openModal("exportModal");
+    try {
+      let pwd = "";
+      if (state.passwordRequired) {
+        const entered = await uiPrompt("Confirmar identidad", "Introduce PANEL_PASSWORD para exportar respaldo:", "", "password");
+        if (entered === null) return;
+        pwd = entered;
+      }
+      const res = await api("/api/export/render-env", "POST", { password: pwd });
+      document.getElementById("exportTextarea").value = res.value || "";
+      openModal("exportModal");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   });
   document.getElementById("btnCopyExport").addEventListener("click", async () => {
     await navigator.clipboard.writeText(document.getElementById("exportTextarea").value);
-    alert("Copiado al portapapeles.");
+    showToast("Copiado al portapapeles", "ok");
   });
   document.getElementById("btnOpenImport").addEventListener("click", () => openModal("importModal"));
   document.getElementById("btnConfirmImport").addEventListener("click", async () => {
@@ -863,9 +1127,59 @@ async function init() {
         merge,
       });
       closeModal("importModal");
-      alert(`Importadas ${res.accounts} cuentas correctamente.`);
+      showToast(`Importadas ${res.accounts} cuentas`, "ok");
     } catch (err) {
-      alert(err.message);
+      showToast(err.message, "error");
+    }
+  });
+
+  document.getElementById("btnSaveNotif").addEventListener("click", async () => {
+    const discord = document.getElementById("setDiscordWebhook").value.trim();
+    const tgToken = document.getElementById("setTelegramToken").value.trim();
+    await api("/api/settings", "POST", {
+      discordWebhookUrl: discord || "__KEEP__",
+      telegramBotToken: tgToken || "__KEEP__",
+      telegramChatId: document.getElementById("setTelegramChatId").value.trim(),
+      notifyOnError: document.getElementById("setNotifyError").checked,
+      notifyOnPauseResume: document.getElementById("setNotifyPause").checked,
+      notifyOnSummary: document.getElementById("setNotifySummary").checked,
+    });
+    showToast("Notificaciones guardadas", "ok");
+  });
+  document.getElementById("btnTestNotif").addEventListener("click", async () => {
+    try {
+      const r = await api("/api/notifications/test", "POST");
+      showToast(`Prueba enviada (${r.sent} canal/es)`, "ok");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  document.getElementById("btnSaveCloud").addEventListener("click", async () => {
+    const gToken = document.getElementById("setGistToken").value.trim();
+    const rKey = document.getElementById("setRenderKey").value.trim();
+    await api("/api/settings", "POST", {
+      githubGistToken: gToken || "__KEEP__",
+      githubGistId: document.getElementById("setGistId").value.trim(),
+      renderApiKey: rKey || "__KEEP__",
+      renderServiceId: document.getElementById("setRenderServiceId").value.trim(),
+    });
+    showToast("Configuración de nube guardada", "ok");
+  });
+  document.getElementById("btnSyncNow").addEventListener("click", async () => {
+    try {
+      const r = await api("/api/cloud/sync", "POST");
+      showToast(`Respaldo sincronizado (${r.syncedTargets} destino/s)`, "ok");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  document.getElementById("btnRefreshAudit").addEventListener("click", loadAudit);
+  document.getElementById("btnRevokeAll").addEventListener("click", async () => {
+    if (await uiConfirm("Cerrar sesiones", "¿Invalidar la sesión en todos los dispositivos?", true)) {
+      await api("/api/auth/revoke-all", "POST");
+      location.reload();
     }
   });
 
@@ -877,8 +1191,9 @@ async function init() {
     btn.textContent = "⏳ Detectando...";
     try {
       await api(`/api/accounts/${state.editingSteamId}/detect-games`, "POST");
+      showToast("Biblioteca actualizada", "ok");
     } catch (err) {
-      alert(err.message);
+      showToast(err.message, "error");
     } finally {
       btn.disabled = false;
       btn.textContent = "🔄 Detectar biblioteca";
@@ -914,6 +1229,7 @@ async function init() {
     if (!state.editingSteamId) return;
     await api(`/api/accounts/${state.editingSteamId}/games`, "POST", { appids: Array.from(state.selectedGames) });
     closeModal("gamesModal");
+    showToast("Juegos guardados", "ok");
   });
 
   document.getElementById("loginForm").addEventListener("submit", async (e) => {
@@ -934,6 +1250,7 @@ async function init() {
   });
 
   const auth = await api("/api/auth/status");
+  state.passwordRequired = Boolean(auth.passwordRequired);
   if (auth.passwordRequired && !auth.authenticated) {
     document.getElementById("loginOverlay").classList.remove("hidden");
   } else {
@@ -943,6 +1260,8 @@ async function init() {
 
 async function bootPanel(showLogout) {
   document.getElementById("logoutCard").classList.toggle("hidden", !showLogout);
+  document.getElementById("btnLogout").classList.toggle("hidden", !showLogout);
+  document.getElementById("btnRevokeAll").classList.toggle("hidden", !showLogout);
   const [snap, pop] = await Promise.all([api("/api/state"), api("/api/catalog/popular")]);
   state.popularCatalog = pop.items || [];
   applySnapshot(snap);

@@ -5,10 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="noindex, nofollow">
   <meta name="theme-color" content="#0e141b">
-  <title>SteamFarmer v3.5 Cloud — Steam Hour &amp; Card Idler</title>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="icon" href="/icon-192.png">
+  <title>SteamFarmer v4.0 Cloud — Steam Hour &amp; Card Idler</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+  <div id="toastContainer" class="toast-container"></div>
+
   <div id="loginOverlay" class="overlay hidden">
     <div class="modal small">
       <h2>Acceso privado a SteamFarmer</h2>
@@ -33,7 +40,7 @@
     <aside id="sidebar" class="sidebar">
       <div class="brand-box">
         <div class="brand-title">🎮 STEAM FARMER</div>
-        <div class="muted xs">v3.5 • Cloud Multi-Account</div>
+        <div class="muted xs">v4.0 • Cloud Multi-Account</div>
       </div>
 
       <div class="status-card">
@@ -85,10 +92,11 @@
           <h2>Multi-Cuenta Simultánea &amp; Detector por Cuenta</h2>
           <p class="muted small">Todas tus cuentas vinculadas farmean en paralelo 24/7 desde la nube.</p>
           <div class="toolbar">
-            <button id="btnOpenLink" class="btn primary">📱 Vincular cuenta (QR / Login)</button>
+            <button id="btnOpenLink" class="btn primary">📱 Vincular cuenta</button>
             <button id="btnMultiStartAll" class="btn success">▶ Iniciar TODAS</button>
             <button id="btnMultiStopAll" class="btn danger">⏹ Detener TODAS</button>
             <button id="btnMultiRefreshAll" class="btn secondary">🔄 Recargar horas</button>
+            <button id="btnMultiCards" class="btn secondary">🃏 Priorizar Cromos</button>
           </div>
         </div>
         <div id="multiAccountsList" class="cards-scroll"></div>
@@ -123,7 +131,7 @@
 
       <section id="view-scheduler" class="view">
         <div class="view-header">
-          <h2>Modos de Farmeo &amp; Automatización</h2>
+          <h2>Modos de Farmeo &amp; Automatización Pro</h2>
         </div>
         <div class="cards-scroll">
           <div class="panel-card">
@@ -134,6 +142,17 @@
               <label>Juegos por lote: <input id="schedBatch" type="number" min="1" max="32" value="1"></label>
               <label>Intervalo (min): <input id="schedInterval" type="number" min="1" max="1440" value="30"></label>
             </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>Horarios programados &amp; Visibilidad nocturna</h3>
+            <label class="check-row"><input id="schedScheduleEnabled" type="checkbox"> Activar horario automático de farmeo</label>
+            <div class="inline-fields">
+              <label>Hora inicio (0-23): <input id="schedStartHour" type="number" min="0" max="23" value="0"></label>
+              <label>Hora fin (0-23): <input id="schedEndHour" type="number" min="0" max="23" value="23"></label>
+              <label>Zona UTC: <input id="schedTzOffset" type="number" min="-12" max="14" value="-5"></label>
+            </div>
+            <label class="check-row"><input id="schedNightInvisible" type="checkbox"> Cambiar a Invisible automáticamente por la noche (23:00–07:00)</label>
           </div>
 
           <div class="panel-card">
@@ -155,7 +174,6 @@
 
           <div>
             <button id="btnSaveScheduler" class="btn success">💾 Guardar configuración</button>
-            <span id="schedFeedback" class="ok-txt ml-8"></span>
           </div>
         </div>
       </section>
@@ -192,7 +210,7 @@
 
       <section id="view-settings" class="view">
         <div class="view-header">
-          <h2>Ajustes del Sistema &amp; Apariencia</h2>
+          <h2>Ajustes, Seguridad &amp; Nube</h2>
         </div>
         <div class="cards-scroll">
           <div class="panel-card">
@@ -208,20 +226,53 @@
           </div>
 
           <div class="panel-card">
-            <h3>Respaldo &amp; Migración Render (<code>STEAM_STATE_B64</code>)</h3>
-            <p class="muted small">
-              Copia este bloque desde tu PC o desde este botón y pégalo en Render (Environment Variable <code>STEAM_STATE_B64</code>)
-              para que todas tus cuentas vinculadas y perfiles sobrevivan a cualquier reinicio.
-            </p>
+            <h3>Respaldo &amp; Cifrado AES-256-GCM (<code>STEAM_STATE_B64</code>)</h3>
+            <div id="masterKeyBadge" class="muted small"></div>
             <div class="row wrap">
               <button id="btnExportEnv" class="btn primary">📤 Generar / Copiar STEAM_STATE_B64</button>
               <button id="btnOpenImport" class="btn secondary">📥 Importar respaldo aquí</button>
             </div>
           </div>
 
-          <div id="logoutCard" class="panel-card hidden">
-            <h3>Sesión privada</h3>
-            <button id="btnLogout" class="btn danger">Cerrar sesión en este dispositivo</button>
+          <div class="panel-card">
+            <h3>🔔 Notificaciones (Discord / Telegram)</h3>
+            <div class="stack">
+              <input id="setDiscordWebhook" type="password" placeholder="Discord Webhook URL (deja vacío para mantener)">
+              <input id="setTelegramToken" type="password" placeholder="Telegram Bot Token (deja vacío para mantener)">
+              <input id="setTelegramChatId" type="text" placeholder="Telegram Chat ID">
+              <label class="check-row"><input id="setNotifyError" type="checkbox"> Avisar errores / desconexión</label>
+              <label class="check-row"><input id="setNotifyPause" type="checkbox"> Avisar auto-pausa / reanudación</label>
+              <label class="check-row"><input id="setNotifySummary" type="checkbox"> Avisar fin de temporizador</label>
+              <div class="row wrap">
+                <button id="btnSaveNotif" class="btn success">Guardar notificaciones</button>
+                <button id="btnTestNotif" class="btn secondary">Enviar prueba</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>☁ Auto-Respaldo en la Nube (Gist / Render API)</h3>
+            <div id="cloudSyncStatus" class="muted small"></div>
+            <div class="stack">
+              <input id="setGistToken" type="password" placeholder="GitHub Token (permiso gist) — vacío para mantener">
+              <input id="setGistId" type="text" placeholder="GitHub Gist ID (opcional, se crea automáticamente)">
+              <input id="setRenderKey" type="password" placeholder="Render API Key (opcional) — vacío para mantener">
+              <input id="setRenderServiceId" type="text" placeholder="Render Service ID (ej. srv-xxxx)">
+              <div class="row wrap">
+                <button id="btnSaveCloud" class="btn success">Guardar nube</button>
+                <button id="btnSyncNow" class="btn primary">Sincronizar ahora</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>🛡 Seguridad y Auditoría de Accesos</h3>
+            <div class="row wrap">
+              <button id="btnRefreshAudit" class="btn secondary">Actualizar auditoría</button>
+              <button id="btnRevokeAll" class="btn danger hidden">Cerrar sesiones en todos los dispositivos</button>
+              <button id="btnLogout" class="btn ghost hidden">Salir aquí</button>
+            </div>
+            <div id="auditList" class="console-body compact-console"></div>
           </div>
         </div>
       </section>
@@ -236,6 +287,21 @@
     <div id="bottomModeInfo" class="muted small mode-info">Listo (Simultáneo)</div>
     <button id="btnGlobalToggle" class="btn success big-btn">▶ INICIAR FARMEO</button>
   </footer>
+
+  <div id="dialogModal" class="overlay hidden">
+    <div class="modal small">
+      <div class="modal-hdr">
+        <h3 id="dialogTitle">Confirmar</h3>
+        <button id="dialogCloseBtn" class="btn ghost">✕</button>
+      </div>
+      <p id="dialogMessage" class="muted small"></p>
+      <input id="dialogInput" class="hidden" type="text">
+      <div class="modal-ftr">
+        <button id="dialogCancelBtn" class="btn ghost">Cancelar</button>
+        <button id="dialogOkBtn" class="btn primary">Aceptar</button>
+      </div>
+    </div>
+  </div>
 
   <div id="linkModal" class="overlay hidden">
     <div class="modal">
@@ -252,8 +318,8 @@
         <div class="qr-wrap">
           <img id="qrImage" alt="QR de Steam" class="qr-img hidden">
           <p id="qrStatus" class="status-msg">Generando código QR...</p>
-          <p class="muted xs" style="text-align:center;">
-            Nota: Steam puede bloquear el QR si detecta que Render está en otro país. Si pasa eso, usa la pestaña <strong>🔐 Desde PC / Token</strong>.
+          <p class="muted xs centered-text">
+            Nota: Steam puede bloquear el QR si detecta que Render está en otro país. Si pasa eso, usa <strong>🔐 Desde PC / Token</strong>.
           </p>
           <button id="btnRegenQr" class="btn secondary">🔄 Generar nuevo QR</button>
         </div>
@@ -277,7 +343,7 @@
         <div class="stack">
           <p class="muted small">
             En tu PC abre <strong>SteamFarmer.exe</strong> → <strong>Multi-Cuenta</strong>, vincula la cuenta ahí y pulsa
-            <strong>☁ Copiar para Web</strong>. Luego pega el código aquí (sin bloqueos por ubicación).
+            <strong>☁ Copiar</strong>. Luego pega el código aquí (sin bloqueos por ubicación).
           </p>
           <textarea id="tokenInput" rows="4" placeholder="Pega aquí el código SF_ACC:... o un refreshToken JWT..."></textarea>
           <label class="check-row"><input id="tokenAutoStart" type="checkbox" checked> Iniciar farmeo automáticamente si ya tiene juegos</label>

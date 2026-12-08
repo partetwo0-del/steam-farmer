@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { decryptStateString, encryptStateString } from "./crypto.mjs";
 
 const DEFAULT_SETTINGS = {
     theme: "steam_dark",
@@ -11,6 +12,21 @@ const DEFAULT_SETTINGS = {
     autoPauseOnRealGame: true,
     adaptiveResumeMinutes: 3,
     autoStart: true,
+    scheduleEnabled: false,
+    scheduleStartHour: 0,
+    scheduleEndHour: 23,
+    scheduleTimezoneOffset: -5,
+    nightInvisibleEnabled: false,
+    discordWebhookUrl: "",
+    telegramBotToken: "",
+    telegramChatId: "",
+    notifyOnError: true,
+    notifyOnPauseResume: true,
+    notifyOnSummary: true,
+    githubGistToken: "",
+    githubGistId: "",
+    renderApiKey: "",
+    renderServiceId: "",
 };
 
 const DEFAULT_PROFILE_GAMES = [
@@ -28,7 +44,16 @@ export class StateStore {
         this.activeProfile = "Principal";
         this.settings = { ...DEFAULT_SETTINGS };
         this.totalSessions = 0;
+        this.onChange = null;
         this.load();
+    }
+
+    getMasterKey() {
+        return String(process.env.STATE_MASTER_KEY || "").trim();
+    }
+
+    isMasterKeyEnabled() {
+        return Boolean(this.getMasterKey());
     }
 
     load() {
@@ -45,7 +70,8 @@ export class StateStore {
         const envB64 = (process.env.STEAM_STATE_B64 || "").trim();
         if (envB64) {
             try {
-                const decoded = Buffer.from(envB64, "base64").toString("utf8");
+                const b64Plain = decryptStateString(envB64, this.getMasterKey());
+                const decoded = Buffer.from(b64Plain, "base64").toString("utf8");
                 const raw = JSON.parse(decoded);
                 if (raw && typeof raw === "object") {
                     this._applyRaw(raw);
@@ -104,6 +130,21 @@ export class StateStore {
             autoPauseOnRealGame: s.autoPauseOnRealGame !== false,
             adaptiveResumeMinutes: Math.max(0, Math.min(60, Number(s.adaptiveResumeMinutes ?? 3))),
             autoStart: s.autoStart !== false,
+            scheduleEnabled: Boolean(s.scheduleEnabled),
+            scheduleStartHour: Math.max(0, Math.min(23, Number(s.scheduleStartHour ?? 0))),
+            scheduleEndHour: Math.max(0, Math.min(23, Number(s.scheduleEndHour ?? 23))),
+            scheduleTimezoneOffset: Math.max(-12, Math.min(14, Number(s.scheduleTimezoneOffset ?? -5))),
+            nightInvisibleEnabled: Boolean(s.nightInvisibleEnabled),
+            discordWebhookUrl: String(s.discordWebhookUrl || ""),
+            telegramBotToken: String(s.telegramBotToken || ""),
+            telegramChatId: String(s.telegramChatId || ""),
+            notifyOnError: s.notifyOnError !== false,
+            notifyOnPauseResume: s.notifyOnPauseResume !== false,
+            notifyOnSummary: s.notifyOnSummary !== false,
+            githubGistToken: String(s.githubGistToken || ""),
+            githubGistId: String(s.githubGistId || ""),
+            renderApiKey: String(s.renderApiKey || ""),
+            renderServiceId: String(s.renderServiceId || ""),
         };
         this.totalSessions = Math.max(0, Number(raw.totalSessions || 0));
     }
@@ -141,6 +182,10 @@ export class StateStore {
                 steamid,
                 accountName: String(acc.accountName || ""),
                 personaName: String(acc.personaName || acc.accountName || steamid),
+                alias: String(acc.alias || ""),
+                pinned: Boolean(acc.pinned),
+                avatarUrl: String(acc.avatarUrl || ""),
+                customTitle: String(acc.customTitle || "").slice(0, 64),
                 refreshToken: String(acc.refreshToken || ""),
                 personaState,
                 autoPause: acc.autoPause !== false,
@@ -177,11 +222,11 @@ export class StateStore {
         return out;
     }
 
-    save() {
+    save(triggerSync = false) {
         fs.mkdirSync(this.dataDir, { recursive: true });
         const tmpPath = `${this.statePath}.tmp`;
         const payload = {
-            version: 4,
+            version: 5,
             activeProfile: this.activeProfile,
             totalSessions: this.totalSessions,
             settings: this.settings,
@@ -190,14 +235,21 @@ export class StateStore {
         };
         fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");
         fs.renameSync(tmpPath, this.statePath);
+        if (triggerSync && typeof this.onChange === "function") {
+            this.onChange();
+        }
     }
 
-    upsertAccount(steamid, patch) {
+    upsertAccount(steamid, patch, triggerSync = true) {
         const sid = String(steamid);
         const existing = this.accounts[sid] || {
             steamid: sid,
             accountName: "",
             personaName: sid,
+            alias: "",
+            pinned: false,
+            avatarUrl: "",
+            customTitle: "",
             refreshToken: "",
             personaState: "online",
             autoPause: true,
@@ -207,7 +259,7 @@ export class StateStore {
             totalFarmedSeconds: 0,
         };
         this.accounts[sid] = { ...existing, ...patch, steamid: sid };
-        this.save();
+        this.save(triggerSync);
         return this.accounts[sid];
     }
 
@@ -215,7 +267,7 @@ export class StateStore {
         const sid = String(steamid);
         if (this.accounts[sid]) {
             delete this.accounts[sid];
-            this.save();
+            this.save(true);
             return true;
         }
         return false;
@@ -228,7 +280,7 @@ export class StateStore {
     setActiveProfile(name) {
         if (!this.profiles[name]) return false;
         this.activeProfile = name;
-        this.save();
+        this.save(true);
         return true;
     }
 
@@ -238,7 +290,7 @@ export class StateStore {
         if (this.profiles[cleaned]) return { ok: false, error: "Ya existe un perfil con ese nombre." };
         this.profiles[cleaned] = { name: cleaned, games: [] };
         this.activeProfile = cleaned;
-        this.save();
+        this.save(true);
         return { ok: true, name: cleaned };
     }
 
@@ -252,7 +304,7 @@ export class StateStore {
             games: this.profiles[sourceName].games.map((g) => ({ ...g, totalFarmedSeconds: 0 })),
         };
         this.activeProfile = cleaned;
-        this.save();
+        this.save(true);
         return { ok: true, name: cleaned };
     }
 
@@ -264,15 +316,11 @@ export class StateStore {
         if (this.profiles[cleaned]) return { ok: false, error: "Ya existe un perfil con ese nombre." };
         const rebuilt = {};
         for (const [k, v] of Object.entries(this.profiles)) {
-            if (k === oldName) {
-                rebuilt[cleaned] = { ...v, name: cleaned };
-            } else {
-                rebuilt[k] = v;
-            }
+            rebuilt[k === oldName ? cleaned : k] = k === oldName ? { ...v, name: cleaned } : v;
         }
         this.profiles = rebuilt;
         if (this.activeProfile === oldName) this.activeProfile = cleaned;
-        this.save();
+        this.save(true);
         return { ok: true, name: cleaned };
     }
 
@@ -282,10 +330,8 @@ export class StateStore {
             return { ok: false, error: "No puedes eliminar el único perfil existente." };
         }
         delete this.profiles[name];
-        if (this.activeProfile === name) {
-            this.activeProfile = Object.keys(this.profiles)[0];
-        }
-        this.save();
+        if (this.activeProfile === name) this.activeProfile = Object.keys(this.profiles)[0];
+        this.save(true);
         return { ok: true };
     }
 
@@ -293,12 +339,8 @@ export class StateStore {
         const aid = Number(appid);
         const profile = this.getActiveProfile();
         if (!Number.isInteger(aid) || aid <= 0) return { ok: false, error: "AppID inválido." };
-        if (profile.games.some((g) => g.appid === aid)) {
-            return { ok: false, error: "Este juego ya está en el perfil." };
-        }
-        if (profile.games.length >= 32) {
-            return { ok: false, error: "Límite de 32 juegos por perfil." };
-        }
+        if (profile.games.some((g) => g.appid === aid)) return { ok: false, error: "Este juego ya está en el perfil." };
+        if (profile.games.length >= 32) return { ok: false, error: "Límite de 32 juegos por perfil." };
         profile.games.push({
             appid: aid,
             name: name || `Juego ${aid}`,
@@ -306,7 +348,7 @@ export class StateStore {
             targetHours: 0,
             totalFarmedSeconds: 0,
         });
-        this.save();
+        this.save(true);
         return { ok: true };
     }
 
@@ -316,7 +358,7 @@ export class StateStore {
         const before = profile.games.length;
         profile.games = profile.games.filter((g) => g.appid !== aid);
         if (profile.games.length !== before) {
-            this.save();
+            this.save(true);
             return true;
         }
         return false;
@@ -327,7 +369,7 @@ export class StateStore {
         for (const g of this.getActiveProfile().games) {
             if (g.appid === aid) {
                 g.enabled = Boolean(enabled);
-                this.save();
+                this.save(true);
                 return true;
             }
         }
@@ -335,10 +377,8 @@ export class StateStore {
     }
 
     setAllProfileGamesEnabled(enabled) {
-        for (const g of this.getActiveProfile().games) {
-            g.enabled = Boolean(enabled);
-        }
-        this.save();
+        for (const g of this.getActiveProfile().games) g.enabled = Boolean(enabled);
+        this.save(true);
     }
 
     setProfileGameTarget(appid, hours) {
@@ -346,7 +386,7 @@ export class StateStore {
         for (const g of this.getActiveProfile().games) {
             if (g.appid === aid) {
                 g.targetHours = Math.max(0, Number(hours) || 0);
-                this.save();
+                this.save(true);
                 return true;
             }
         }
@@ -355,23 +395,30 @@ export class StateStore {
 
     clearProfileGames() {
         this.getActiveProfile().games = [];
-        this.save();
+        this.save(true);
     }
 
     updateSettings(patch) {
+        const cleanedPatch = { ...patch };
+        for (const secretKey of ["discordWebhookUrl", "telegramBotToken", "githubGistToken", "renderApiKey"]) {
+            if (cleanedPatch[secretKey] === "__KEEP__") {
+                cleanedPatch[secretKey] = this.settings[secretKey];
+            }
+        }
         this._applyRaw({
             accounts: this.accounts,
             profiles: this.profiles,
             activeProfile: this.activeProfile,
             totalSessions: this.totalSessions,
-            settings: { ...this.settings, ...patch },
+            settings: { ...this.settings, ...cleanedPatch },
         });
-        this.save();
+        this.save(true);
         return this.settings;
     }
 
     importBase64(b64String, merge = false) {
-        const decoded = Buffer.from(String(b64String || "").trim(), "base64").toString("utf8");
+        const b64Plain = decryptStateString(b64String, this.getMasterKey());
+        const decoded = Buffer.from(String(b64Plain || "").trim(), "base64").toString("utf8");
         const raw = JSON.parse(decoded);
         if (!raw || typeof raw !== "object" || typeof raw.accounts !== "object") {
             throw new Error("Formato de respaldo inválido.");
@@ -385,6 +432,8 @@ export class StateStore {
                         ...prev,
                         ...acc,
                         refreshToken: acc.refreshToken || prev.refreshToken,
+                        avatarUrl: acc.avatarUrl || prev.avatarUrl,
+                        alias: prev.alias || acc.alias,
                         games: acc.games.length ? acc.games : prev.games,
                         detectedGames: acc.detectedGames.length ? acc.detectedGames : prev.detectedGames,
                         totalFarmedSeconds: Math.max(prev.totalFarmedSeconds, acc.totalFarmedSeconds),
@@ -395,15 +444,13 @@ export class StateStore {
             }
             const incomingProfiles = this._normalizeProfiles(raw.profiles || {});
             for (const [pname, prof] of Object.entries(incomingProfiles)) {
-                if (!this.profiles[pname]) {
-                    this.profiles[pname] = prof;
-                }
+                if (!this.profiles[pname]) this.profiles[pname] = prof;
             }
-            this.save();
+            this.save(true);
             return;
         }
         this._applyRaw(raw);
-        this.save();
+        this.save(true);
     }
 
     exportBase64() {
@@ -413,6 +460,10 @@ export class StateStore {
                 steamid: acc.steamid,
                 accountName: acc.accountName,
                 personaName: acc.personaName,
+                alias: acc.alias,
+                pinned: acc.pinned,
+                avatarUrl: acc.avatarUrl,
+                customTitle: acc.customTitle,
                 refreshToken: acc.refreshToken,
                 personaState: acc.personaState,
                 autoPause: acc.autoPause,
@@ -434,6 +485,7 @@ export class StateStore {
             profiles: this.profiles,
             accounts: compactAccounts,
         };
-        return Buffer.from(JSON.stringify(compact), "utf8").toString("base64");
+        const plainB64 = Buffer.from(JSON.stringify(compact), "utf8").toString("base64");
+        return encryptStateString(plainB64, this.getMasterKey());
     }
 }
